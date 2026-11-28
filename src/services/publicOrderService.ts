@@ -46,7 +46,21 @@ export async function getPublicTableInfo(qrToken: string) {
  * so two simultaneous "first order from this table" requests serialize on
  * it exactly like the staff-facing open-session endpoint does.
  */
-async function ensureActiveSessionForTable(restaurantId: string, tableId: string): Promise<string> {
+/**
+ * Guards against a different device ordering onto a table someone else is
+ * already sitting at (e.g. a photo of the QR code scanned/used from
+ * elsewhere): if the table already has an active session, the caller must
+ * present the same `guestToken` that was handed back when THAT session was
+ * opened - proving it's the same device continuing the same meal, not a
+ * stranger. A mismatched or missing token is rejected outright rather than
+ * silently joining someone else's order. A brand-new session (table was
+ * free) always succeeds and mints a fresh token for the caller to keep.
+ */
+async function ensureActiveSessionForTable(
+  restaurantId: string,
+  tableId: string,
+  suppliedGuestToken: string | undefined,
+): Promise<{ tableSessionId: string; guestToken: string }> {
   return sequelize.transaction(async (transaction) => {
     const table = await RestaurantTable.findOne({
       where: { id: tableId, restaurantId },
@@ -66,7 +80,20 @@ async function ensureActiveSessionForTable(restaurantId: string, tableId: string
       lock: Transaction.LOCK.UPDATE,
     });
     if (existingActive) {
-      return existingActive.id;
+      // guestToken is null for a staff-opened session (e.g. a walk-in the
+      // host seated manually) - there's no customer device to match, so
+      // public ordering against it is never allowed, not even with no token.
+      const matches =
+        existingActive.guestToken !== null &&
+        !!suppliedGuestToken &&
+        suppliedGuestToken === existingActive.guestToken;
+
+      if (!matches) {
+        throw ApiError.conflict(
+          'This table already has an order in progress. If this is your table, please ask a staff member for help.',
+        );
+      }
+      return { tableSessionId: existingActive.id, guestToken: existingActive.guestToken as string };
     }
 
     if (!SESSION_OPENABLE_FROM.includes(table.status)) {
@@ -76,7 +103,7 @@ async function ensureActiveSessionForTable(restaurantId: string, tableId: string
     }
 
     const { session } = await openSessionWithinTransaction(transaction, restaurantId, tableId, null);
-    return session.id;
+    return { tableSessionId: session.id, guestToken: session.guestToken as string };
   });
 }
 
@@ -96,9 +123,13 @@ export async function createPublicOrder(qrToken: string, input: CreatePublicOrde
   }
 
   const restaurantId = table.restaurantId;
-  const tableSessionId = await ensureActiveSessionForTable(restaurantId, table.id);
+  const { tableSessionId, guestToken } = await ensureActiveSessionForTable(
+    restaurantId,
+    table.id,
+    input.guestToken,
+  );
 
-  return createOrder(restaurantId, {
+  const order = await createOrder(restaurantId, {
     orderType: 'dine_in',
     tableId: table.id,
     tableSessionId,
@@ -108,6 +139,10 @@ export async function createPublicOrder(qrToken: string, input: CreatePublicOrde
     idempotencyKey: input.idempotencyKey,
     createdByUserId: null,
   });
+
+  // Returned so the client can persist it (e.g. localStorage keyed by
+  // qrToken) and send it on every later order from this same browser.
+  return { order, guestToken };
 }
 
 /** Public, unauthenticated order-status lookup for the customer-facing status view. */

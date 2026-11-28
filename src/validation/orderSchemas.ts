@@ -48,6 +48,11 @@ export const createPublicOrderSchema = z.object({
   customerPhone: z.string().trim().max(20).optional().nullable(),
   items: z.array(orderItemInputSchema).min(1, 'At least one item is required'),
   idempotencyKey: z.string().trim().min(1).max(100).optional(),
+  // Proves this request comes from the same device that opened this table's
+  // current session (see publicOrderService.ts's ensureActiveSessionForTable)
+  // - required to add to an already-active table, not needed when the table
+  // is free and a new session is about to be opened.
+  guestToken: z.string().trim().max(64).optional(),
 });
 export type CreatePublicOrderInput = z.infer<typeof createPublicOrderSchema>;
 

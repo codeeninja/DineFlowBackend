@@ -8,8 +8,8 @@ export const getTableInfo = asyncHandler(async (req: Request, res: Response) => 
 });
 
 export const createOrder = asyncHandler(async (req: Request, res: Response) => {
-  const order = await publicOrderService.createPublicOrder(req.params.qrToken, req.body);
-  res.status(201).json({ order });
+  const { order, guestToken } = await publicOrderService.createPublicOrder(req.params.qrToken, req.body);
+  res.status(201).json({ order, guestToken });
 });
 
 export const getOrder = asyncHandler(async (req: Request, res: Response) => {

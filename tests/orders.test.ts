@@ -396,7 +396,13 @@ describe('Public QR ordering flow', () => {
   });
 
   it('public order-status lookup returns the order scoped only by its own id', async () => {
-    const createRes = await request(app).post(`/api/public/tables/${qrToken}/orders`).send({
+    // Fresh table of its own - the shared describe-level `qrToken` already has
+    // an active session from the previous test, which now requires that
+    // session's guestToken to add to (see the dedicated guestToken tests
+    // below); this test only cares about the status-lookup endpoint.
+    const floor = await createFloor(ownerToken, restaurantId);
+    const freshTable = await createTable(ownerToken, restaurantId, floor.id);
+    const createRes = await request(app).post(`/api/public/tables/${freshTable.qrToken}/orders`).send({
       items: [{ menuItemId: itemId, quantity: 1 }],
     });
     expect(createRes.status).toBe(201);
@@ -425,7 +431,26 @@ describe('Public QR ordering flow', () => {
     expect(res.status).toBe(409);
   });
 
-  it('a second public order from the same table reuses the already-open session rather than erroring', async () => {
+  it('a second public order from the same table+device reuses the already-open session rather than erroring', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+
+    const first = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+    });
+    expect(first.status).toBe(201);
+    expect(first.body.guestToken).toBeTruthy();
+
+    // Same device continuing to order - presents the guestToken it was handed.
+    const second = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+      guestToken: first.body.guestToken,
+    });
+    expect(second.status).toBe(201);
+    expect(second.body.order.tableSessionId).toBe(first.body.order.tableSessionId);
+  });
+
+  it('a DIFFERENT device (no/wrong guestToken) cannot order onto a table someone else already has active', async () => {
     const floor = await createFloor(ownerToken, restaurantId);
     const table = await createTable(ownerToken, restaurantId, floor.id);
 
@@ -434,11 +459,16 @@ describe('Public QR ordering flow', () => {
     });
     expect(first.status).toBe(201);
 
-    const second = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+    const noToken = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
       items: [{ menuItemId: itemId, quantity: 1 }],
     });
-    expect(second.status).toBe(201);
-    expect(second.body.order.tableSessionId).toBe(first.body.order.tableSessionId);
+    expect(noToken.status).toBe(409);
+
+    const wrongToken = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+      guestToken: 'not-the-real-token',
+    });
+    expect(wrongToken.status).toBe(409);
   });
 });
 

@@ -308,8 +308,18 @@ export async function openSessionWithinTransaction(
     throw ApiError.conflict('This table already has an active session.');
   }
 
+  // A customer-opened session (openedBy === null, i.e. a QR scan) gets a
+  // random guest token that only the device which opened it ever receives -
+  // this is what lets publicOrderService distinguish "the same customer
+  // ordering a second round" from "a different device scanning/photographing
+  // this table's QR code" (see publicOrderService.ts). Staff-opened sessions
+  // don't get one: there's no customer device to prove, and a public/QR
+  // order against a staff-opened session is correctly blocked outright since
+  // no token can ever match.
+  const guestToken = openedBy === null ? crypto.randomBytes(24).toString('base64url') : null;
+
   const session = await TableSession.create(
-    { tableId: table.id, status: 'active', openedAt: new Date(), openedBy },
+    { tableId: table.id, status: 'active', openedAt: new Date(), openedBy, guestToken },
     { transaction },
   );
 
