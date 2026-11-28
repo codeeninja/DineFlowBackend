@@ -10,6 +10,7 @@ import {
   createGroupSchema,
   joinGroupSchema,
   verifyOtpSchema,
+  quickJoinSchema,
 } from '../validation/orderSchemas';
 import { z } from 'zod';
 
@@ -26,6 +27,18 @@ router.get(
   validateParams(qrTokenParamSchema),
   validateQuery(tableInfoQuerySchema),
   publicOrderController.getTableInfo,
+);
+
+// Quick order: the DEFAULT path - scan and order immediately, no name/phone/
+// OTP required. Opens a new session if the table's free, or joins the
+// table's existing session instantly if someone's already ordering there -
+// either way with no verification step. "Invite & Create Group" below is an
+// OPTIONAL upgrade for a party that wants to formally add other phones.
+router.post(
+  '/tables/:qrToken/group/quick',
+  validateParams(qrTokenParamSchema),
+  validateBody(quickJoinSchema),
+  groupOrderController.quickJoinOrStart,
 );
 
 // OTP-verified "Invite & Create Group" / "Join a Group Order" flow - see

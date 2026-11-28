@@ -98,6 +98,113 @@ export async function getActiveSessionSummary(tableId: string, participantToken?
 }
 
 // ---------------------------------------------------------------------------
+// Quick order: the default, frictionless path - scan and order immediately,
+// no name/phone/OTP required. Verification here is simply having scanned
+// this table's own physical QR code (the original guestToken trust model),
+// not a phone OTP. "Invite & Create Group" (above) remains available as an
+// OPTIONAL upgrade for a party that wants to formally add other phones.
+// ---------------------------------------------------------------------------
+
+async function attemptQuickJoinOrStart(table: RestaurantTable, participantName: string) {
+  return sequelize.transaction(async (transaction) => {
+    // Locking a WHERE clause that matches zero rows locks nothing (there's no
+    // row yet to hold a lock on) - so on a genuinely free table, this check
+    // alone does NOT stop two concurrent requests from both seeing "no
+    // active session" and both racing into the "open a new one" branch.
+    // openSessionWithinTransaction below is what actually serializes that
+    // race (it locks the TABLE row itself, which always exists) - the loser
+    // of that race throws here, and the caller (quickJoinOrStart) catches
+    // that specific conflict and retries as a join instead of failing.
+    const existingActive = await TableSession.findOne({
+      where: { tableId: table.id, status: 'active' },
+      transaction,
+      lock: Transaction.LOCK.UPDATE,
+    });
+
+    let session: TableSession;
+    let isNewSession: boolean;
+
+    if (existingActive) {
+      session = existingActive;
+      isNewSession = false;
+    } else {
+      const groupCode = await pickUniqueGroupCode();
+      const { session: openedSession } = await openSessionWithinTransaction(
+        transaction,
+        table.restaurantId,
+        table.id,
+        null,
+        groupCode,
+      );
+      session = openedSession;
+      isNewSession = true;
+    }
+
+    const token = crypto.randomBytes(24).toString('base64url');
+    const participant = await TableSessionParticipant.create(
+      {
+        tableSessionId: session.id,
+        name: participantName,
+        phone: null,
+        phoneVerifiedAt: new Date(),
+        participantToken: token,
+        isGroupOwner: isNewSession,
+      },
+      { transaction },
+    );
+
+    return { session, participant, participantToken: token, isNewSession };
+  });
+}
+
+/**
+ * Opens a brand-new session (if the table is free) or joins the table's
+ * existing active session (if someone's already ordering) - either way,
+ * instantly, with no OTP. See attemptQuickJoinOrStart for the concurrency
+ * note: the loser of a "both scanned a free table at the same instant" race
+ * gets a conflict from the table-row lock, which is caught here and retried
+ * ONCE as a join (by then the winner's session is committed and visible),
+ * rather than surfacing that internal race as a user-facing error.
+ */
+export async function quickJoinOrStart(qrToken: string, name?: string) {
+  const table = await findTableByQrToken(qrToken);
+  if (table.status === 'out_of_service') {
+    throw ApiError.conflict('This table is currently out of service. Please ask staff for help.');
+  }
+
+  const participantName = name?.trim() || 'Guest';
+
+  let result;
+  try {
+    result = await attemptQuickJoinOrStart(table, participantName);
+  } catch (err) {
+    if (err instanceof ApiError && err.statusCode === 409) {
+      result = await attemptQuickJoinOrStart(table, participantName);
+    } else {
+      throw err;
+    }
+  }
+
+  if (!result.isNewSession) {
+    const participantCount = await TableSessionParticipant.count({
+      where: { tableSessionId: result.session.id, phoneVerifiedAt: { [Op.ne]: null } },
+    });
+    emitSessionParticipantJoined(result.session.id, {
+      participant: serializeParticipant(result.participant),
+      participantCount,
+    });
+  }
+
+  return {
+    tableSessionId: result.session.id,
+    groupCode: result.session.groupCode,
+    participantToken: result.participantToken,
+    participant: serializeParticipant(result.participant),
+    isNewSession: result.isNewSession,
+  };
+}
+
+// ---------------------------------------------------------------------------
 // OTP issue/verify core
 // ---------------------------------------------------------------------------
 

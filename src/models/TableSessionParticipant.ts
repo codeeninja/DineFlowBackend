@@ -12,8 +12,15 @@ export interface TableSessionParticipantAttributes {
   id: string;
   tableSessionId: string;
   name: string;
-  phone: string;
-  /** Set once the OTP for this person has been successfully verified. */
+  /** Null for a "quick order" participant (no phone/OTP - see quickJoinOrStart). */
+  phone: string | null;
+  /**
+   * Set once this person is considered verified: either a real OTP they
+   * entered, or immediately at creation for a "quick order" participant,
+   * whose verification IS simply having scanned this table's own physical
+   * QR code (the original guestToken trust model, preserved as the default,
+   * frictionless path - OTP is only for the optional group-invite flow).
+   */
   phoneVerifiedAt: Date | null;
   /**
    * Random secret handed back ONLY to this participant's own device -
@@ -39,7 +46,7 @@ export class TableSessionParticipant
   declare id: string;
   declare tableSessionId: string;
   declare name: string;
-  declare phone: string;
+  declare phone: string | null;
   declare phoneVerifiedAt: Date | null;
   declare participantToken: string;
   declare isGroupOwner: boolean;
@@ -66,7 +73,7 @@ export function initTableSessionParticipantModel(sequelize: Sequelize): typeof T
       },
       phone: {
         type: DataTypes.STRING(20),
-        allowNull: false,
+        allowNull: true,
       },
       phoneVerifiedAt: {
         type: DataTypes.DATE,

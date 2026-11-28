@@ -2,6 +2,11 @@ import { Request, Response } from 'express';
 import { asyncHandler } from '../utils/asyncHandler';
 import * as groupOrderService from '../services/groupOrderService';
 
+export const quickJoinOrStart = asyncHandler(async (req: Request, res: Response) => {
+  const result = await groupOrderService.quickJoinOrStart(req.params.qrToken, req.body.name);
+  res.status(201).json(result);
+});
+
 export const startCreateGroup = asyncHandler(async (req: Request, res: Response) => {
   const result = await groupOrderService.startCreateGroup(req.params.qrToken, req.body.name, req.body.phone);
   res.status(201).json(result);

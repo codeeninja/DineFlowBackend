@@ -73,6 +73,13 @@ export const createGroupSchema = z.object({
 });
 export type CreateGroupInput = z.infer<typeof createGroupSchema>;
 
+// Quick order: the default, frictionless path (scan and order immediately,
+// no phone/OTP) - name is optional, defaults to "Guest" server-side.
+export const quickJoinSchema = z.object({
+  name: z.string().trim().min(1).max(150).optional(),
+});
+export type QuickJoinInput = z.infer<typeof quickJoinSchema>;
+
 export const joinGroupSchema = z.object({
   name: groupNameSchema,
   phone: groupPhoneSchema,

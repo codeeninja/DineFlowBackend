@@ -702,6 +702,100 @@ describe('Public QR ordering flow (group-ordering + OTP verification)', () => {
   });
 });
 
+describe('Quick order: default frictionless path (no name/phone/OTP)', () => {
+  let restaurantId: string;
+  let ownerToken: string;
+  let itemId: string;
+
+  beforeAll(async () => {
+    const owner = await registerRestaurant('QuickOrder');
+    ownerToken = owner.token;
+    restaurantId = owner.restaurantId;
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id, { basePrice: 80, gstRate: 5 });
+    itemId = item.id;
+  });
+
+  it('a bare scan with no body instantly opens a session and returns a usable participantToken', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+
+    const res = await request(app).post(`/api/public/tables/${table.qrToken}/group/quick`).send({});
+    expect(res.status).toBe(201);
+    expect(res.body.isNewSession).toBe(true);
+    expect(res.body.participant.name).toBe('Guest');
+    expect(res.body.participant.isGroupOwner).toBe(true);
+    expect(res.body.participantToken).toBeTruthy();
+
+    const order = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: res.body.participantToken });
+    expect(order.status).toBe(201);
+    expect(order.body.order.participantName).toBe('Guest');
+  });
+
+  it('a second scan of the SAME table joins the existing session instantly, with their own token', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+
+    const first = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/quick`)
+      .send({ name: 'Asha' });
+    expect(first.status).toBe(201);
+
+    const second = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/quick`)
+      .send({ name: 'Rahul' });
+    expect(second.status).toBe(201);
+    expect(second.body.isNewSession).toBe(false);
+    expect(second.body.tableSessionId).toBe(first.body.tableSessionId);
+    expect(second.body.participantToken).not.toBe(first.body.participantToken);
+
+    const orderA = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: first.body.participantToken });
+    const orderB = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: second.body.participantToken });
+    expect(orderA.status).toBe(201);
+    expect(orderB.status).toBe(201);
+    expect(orderA.body.order.participantName).toBe('Asha');
+    expect(orderB.body.order.participantName).toBe('Rahul');
+    expect(orderA.body.order.tableSessionId).toBe(orderB.body.order.tableSessionId);
+  });
+
+  it('rejects quick-order on an out_of_service table', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/tables/${table.id}/status`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'out_of_service' });
+
+    const res = await request(app).post(`/api/public/tables/${table.qrToken}/group/quick`).send({});
+    expect(res.status).toBe(409);
+  });
+
+  it('CONCURRENCY: two simultaneous first-scans of the same free table - exactly one becomes the session owner', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+
+    const [a, b] = await Promise.all([
+      request(app).post(`/api/public/tables/${table.qrToken}/group/quick`).send({ name: 'A' }),
+      request(app).post(`/api/public/tables/${table.qrToken}/group/quick`).send({ name: 'B' }),
+    ]);
+
+    // Both succeed (quick-order never rejects a concurrent scan - the second
+    // one just joins instead of opening), but only one is the session owner,
+    // and they land on the same session.
+    expect(a.status).toBe(201);
+    expect(b.status).toBe(201);
+    expect(a.body.tableSessionId).toBe(b.body.tableSessionId);
+    const owners = [a.body.isNewSession, b.body.isNewSession].filter(Boolean);
+    expect(owners).toHaveLength(1);
+  });
+});
+
 describe('Order status state machine + permission split (kitchen.manage vs orders.manage)', () => {
   let restaurantId: string;
   let ownerToken: string;
