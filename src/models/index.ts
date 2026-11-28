@@ -1,0 +1,117 @@
+import { sequelize } from '../config/database';
+import { initRoleModel, Role } from './Role';
+import { initPermissionModel, Permission } from './Permission';
+import { initRolePermissionModel, RolePermission } from './RolePermission';
+import { initUserModel, User } from './User';
+import { initRestaurantModel, Restaurant } from './Restaurant';
+import { initRestaurantBranchModel, RestaurantBranch } from './RestaurantBranch';
+import { initRestaurantUserModel, RestaurantUser } from './RestaurantUser';
+import { initCategoryModel, Category } from './Category';
+import { initMenuItemModel, MenuItem } from './MenuItem';
+import { initMenuItemVariantModel, MenuItemVariant } from './MenuItemVariant';
+import { initMenuItemAddonModel, MenuItemAddon } from './MenuItemAddon';
+import { initFloorModel, Floor } from './Floor';
+import { initRestaurantTableModel, RestaurantTable } from './RestaurantTable';
+import { initTableSessionModel, TableSession } from './TableSession';
+import { initReservationModel, Reservation } from './Reservation';
+
+initRoleModel(sequelize);
+initPermissionModel(sequelize);
+initRolePermissionModel(sequelize);
+initUserModel(sequelize);
+initRestaurantModel(sequelize);
+initRestaurantBranchModel(sequelize);
+initRestaurantUserModel(sequelize);
+initCategoryModel(sequelize);
+initMenuItemModel(sequelize);
+initMenuItemVariantModel(sequelize);
+initMenuItemAddonModel(sequelize);
+initFloorModel(sequelize);
+initRestaurantTableModel(sequelize);
+initTableSessionModel(sequelize);
+initReservationModel(sequelize);
+
+// Role <-> Permission (many-to-many via RolePermission)
+Role.belongsToMany(Permission, {
+  through: RolePermission,
+  foreignKey: 'roleId',
+  otherKey: 'permissionId',
+  as: 'permissions',
+});
+Permission.belongsToMany(Role, {
+  through: RolePermission,
+  foreignKey: 'permissionId',
+  otherKey: 'roleId',
+  as: 'roles',
+});
+
+// Restaurant -> Branches
+Restaurant.hasMany(RestaurantBranch, { foreignKey: 'restaurantId', as: 'branches' });
+RestaurantBranch.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Restaurant <-> User via RestaurantUser
+Restaurant.hasMany(RestaurantUser, { foreignKey: 'restaurantId', as: 'restaurantUsers' });
+RestaurantUser.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(RestaurantUser, { foreignKey: 'userId', as: 'restaurantMemberships' });
+RestaurantUser.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+Role.hasMany(RestaurantUser, { foreignKey: 'roleId', as: 'restaurantUsers' });
+RestaurantUser.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
+
+// Restaurant -> Categories -> MenuItems -> Variants/Addons
+Restaurant.hasMany(Category, { foreignKey: 'restaurantId', as: 'categories' });
+Category.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Restaurant.hasMany(MenuItem, { foreignKey: 'restaurantId', as: 'menuItems' });
+MenuItem.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Category.hasMany(MenuItem, { foreignKey: 'categoryId', as: 'menuItems' });
+MenuItem.belongsTo(Category, { foreignKey: 'categoryId', as: 'category' });
+
+MenuItem.hasMany(MenuItemVariant, { foreignKey: 'menuItemId', as: 'variants' });
+MenuItemVariant.belongsTo(MenuItem, { foreignKey: 'menuItemId', as: 'menuItem' });
+
+MenuItem.hasMany(MenuItemAddon, { foreignKey: 'menuItemId', as: 'addons' });
+MenuItemAddon.belongsTo(MenuItem, { foreignKey: 'menuItemId', as: 'menuItem' });
+
+// Restaurant -> Floors -> Tables -> Sessions; Restaurant -> Tables -> Reservations
+Restaurant.hasMany(Floor, { foreignKey: 'restaurantId', as: 'floors' });
+Floor.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Restaurant.hasMany(RestaurantTable, { foreignKey: 'restaurantId', as: 'tables' });
+RestaurantTable.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Floor.hasMany(RestaurantTable, { foreignKey: 'floorId', as: 'tables' });
+RestaurantTable.belongsTo(Floor, { foreignKey: 'floorId', as: 'floor' });
+
+RestaurantTable.hasMany(TableSession, { foreignKey: 'tableId', as: 'sessions' });
+TableSession.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
+
+User.hasMany(TableSession, { foreignKey: 'openedBy', as: 'openedTableSessions' });
+TableSession.belongsTo(User, { foreignKey: 'openedBy', as: 'openedByUser' });
+
+Restaurant.hasMany(Reservation, { foreignKey: 'restaurantId', as: 'reservations' });
+Reservation.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+RestaurantTable.hasMany(Reservation, { foreignKey: 'tableId', as: 'reservations' });
+Reservation.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
+
+export {
+  sequelize,
+  Role,
+  Permission,
+  RolePermission,
+  User,
+  Restaurant,
+  RestaurantBranch,
+  RestaurantUser,
+  Category,
+  MenuItem,
+  MenuItemVariant,
+  MenuItemAddon,
+  Floor,
+  RestaurantTable,
+  TableSession,
+  Reservation,
+};
