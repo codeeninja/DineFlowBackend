@@ -14,6 +14,10 @@ import { initFloorModel, Floor } from './Floor';
 import { initRestaurantTableModel, RestaurantTable } from './RestaurantTable';
 import { initTableSessionModel, TableSession } from './TableSession';
 import { initReservationModel, Reservation } from './Reservation';
+import { initCustomerModel, Customer } from './Customer';
+import { initOrderModel, Order } from './Order';
+import { initOrderItemModel, OrderItem } from './OrderItem';
+import { initOrderItemAddonModel, OrderItemAddon } from './OrderItemAddon';
 
 initRoleModel(sequelize);
 initPermissionModel(sequelize);
@@ -30,6 +34,10 @@ initFloorModel(sequelize);
 initRestaurantTableModel(sequelize);
 initTableSessionModel(sequelize);
 initReservationModel(sequelize);
+initCustomerModel(sequelize);
+initOrderModel(sequelize);
+initOrderItemModel(sequelize);
+initOrderItemAddonModel(sequelize);
 
 // Role <-> Permission (many-to-many via RolePermission)
 Role.belongsToMany(Permission, {
@@ -97,6 +105,45 @@ Reservation.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant'
 RestaurantTable.hasMany(Reservation, { foreignKey: 'tableId', as: 'reservations' });
 Reservation.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
 
+// Restaurant -> Customers (repeat-customer lookup by phone, scoped per restaurant)
+Restaurant.hasMany(Customer, { foreignKey: 'restaurantId', as: 'customers' });
+Customer.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Orders & order items (see server/src/services/orderService.ts for the
+// business logic that creates/transitions these).
+Restaurant.hasMany(Order, { foreignKey: 'restaurantId', as: 'orders' });
+Order.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+RestaurantBranch.hasMany(Order, { foreignKey: 'branchId', as: 'orders' });
+Order.belongsTo(RestaurantBranch, { foreignKey: 'branchId', as: 'branch' });
+
+RestaurantTable.hasMany(Order, { foreignKey: 'tableId', as: 'orders' });
+Order.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
+
+TableSession.hasMany(Order, { foreignKey: 'tableSessionId', as: 'orders' });
+Order.belongsTo(TableSession, { foreignKey: 'tableSessionId', as: 'tableSession' });
+
+Customer.hasMany(Order, { foreignKey: 'customerId', as: 'orders' });
+Order.belongsTo(Customer, { foreignKey: 'customerId', as: 'customer' });
+
+User.hasMany(Order, { foreignKey: 'createdByUserId', as: 'createdOrders' });
+Order.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
+
+Order.hasMany(OrderItem, { foreignKey: 'orderId', as: 'items' });
+OrderItem.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+MenuItem.hasMany(OrderItem, { foreignKey: 'menuItemId', as: 'orderItems' });
+OrderItem.belongsTo(MenuItem, { foreignKey: 'menuItemId', as: 'menuItem' });
+
+MenuItemVariant.hasMany(OrderItem, { foreignKey: 'variantId', as: 'orderItems' });
+OrderItem.belongsTo(MenuItemVariant, { foreignKey: 'variantId', as: 'variant' });
+
+OrderItem.hasMany(OrderItemAddon, { foreignKey: 'orderItemId', as: 'addons' });
+OrderItemAddon.belongsTo(OrderItem, { foreignKey: 'orderItemId', as: 'orderItem' });
+
+MenuItemAddon.hasMany(OrderItemAddon, { foreignKey: 'addonId', as: 'orderItemAddons' });
+OrderItemAddon.belongsTo(MenuItemAddon, { foreignKey: 'addonId', as: 'addon' });
+
 export {
   sequelize,
   Role,
@@ -114,4 +161,8 @@ export {
   RestaurantTable,
   TableSession,
   Reservation,
+  Customer,
+  Order,
+  OrderItem,
+  OrderItemAddon,
 };

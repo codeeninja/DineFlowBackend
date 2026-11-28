@@ -1,0 +1,654 @@
+import { randomUUID } from 'crypto';
+import { describe, it, expect, beforeAll } from 'vitest';
+import request from 'supertest';
+import { createApp } from '../src/app';
+
+const app = createApp();
+
+async function login(email: string, password: string) {
+  const res = await request(app).post('/api/auth/login').send({ email, password });
+  expect(res.status).toBe(200);
+  return res.body.accessToken as string;
+}
+
+async function restaurantIdFor(token: string) {
+  const me = await request(app).get('/api/auth/me').set('Authorization', `Bearer ${token}`);
+  expect(me.status).toBe(200);
+  return me.body.memberships[0].restaurant.id as string;
+}
+
+async function registerRestaurant(label: string) {
+  const email = `${label}-${randomUUID()}@example.com`;
+  const res = await request(app).post('/api/auth/register').send({
+    restaurantName: `${label} Restaurant`,
+    ownerName: `${label} Owner`,
+    email,
+    password: 'Str0ngPassword!',
+  });
+  expect(res.status).toBe(201);
+  const token = res.body.accessToken as string;
+  const restaurantId = await restaurantIdFor(token);
+  return { token, restaurantId };
+}
+
+async function createFloor(token: string, restaurantId: string, name = `Floor ${randomUUID()}`) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/floors`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name });
+  expect(res.status).toBe(201);
+  return res.body.floor;
+}
+
+async function createTable(token: string, restaurantId: string, floorId: string, tableNumber = `T-${randomUUID()}`, capacity = 4) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/tables`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ floorId, tableNumber, capacity });
+  expect(res.status).toBe(201);
+  return res.body.table;
+}
+
+async function openSession(token: string, restaurantId: string, tableId: string) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/tables/${tableId}/sessions`)
+    .set('Authorization', `Bearer ${token}`)
+    .send();
+  expect(res.status).toBe(201);
+  return res.body.session;
+}
+
+async function createCategory(token: string, restaurantId: string, name = `Cat ${randomUUID()}`) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/categories`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name });
+  expect(res.status).toBe(201);
+  return res.body.category;
+}
+
+async function createMenuItem(
+  token: string,
+  restaurantId: string,
+  categoryId: string,
+  overrides: Record<string, unknown> = {},
+) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/menu-items`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({
+      categoryId,
+      name: `Item ${randomUUID()}`,
+      basePrice: 100,
+      gstRate: 5,
+      ...overrides,
+    });
+  expect(res.status).toBe(201);
+  return res.body.item;
+}
+
+async function addVariant(token: string, restaurantId: string, itemId: string, name: string, priceDelta: number) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/menu-items/${itemId}/variants`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name, priceDelta });
+  expect(res.status).toBe(201);
+  return res.body.variant;
+}
+
+async function addAddon(token: string, restaurantId: string, itemId: string, name: string, price: number) {
+  const res = await request(app)
+    .post(`/api/restaurants/${restaurantId}/menu-items/${itemId}/addons`)
+    .set('Authorization', `Bearer ${token}`)
+    .send({ name, price });
+  expect(res.status).toBe(201);
+  return res.body.addon;
+}
+
+describe('Staff order creation: server-side pricing/tax snapshotting', () => {
+  let ownerToken: string;
+  let restaurantId: string;
+  let tableId: string;
+  let sessionId: string;
+  let itemId: string;
+  let variantId: string;
+  let addonId: string;
+
+  beforeAll(async () => {
+    const owner = await registerRestaurant('OrdersPricing');
+    ownerToken = owner.token;
+    restaurantId = owner.restaurantId;
+
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    tableId = table.id;
+    const session = await openSession(ownerToken, restaurantId, tableId);
+    sessionId = session.id;
+
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id, { basePrice: 100, gstRate: 5 });
+    itemId = item.id;
+    const variant = await addVariant(ownerToken, restaurantId, itemId, 'Large', 20);
+    variantId = variant.id;
+    const addon = await addAddon(ownerToken, restaurantId, itemId, 'Extra Cheese', 15);
+    addonId = addon.id;
+  });
+
+  it('TAMPER TEST: ignores client-supplied price/name and computes totals from the real, live menu data', async () => {
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        orderType: 'dine_in',
+        tableSessionId: sessionId,
+        items: [
+          {
+            menuItemId: itemId,
+            variantId,
+            quantity: 2,
+            addons: [{ addonId }],
+            // Tamper attempt: none of these should ever be honored.
+            name: 'HACKED FREE ITEM',
+            unitPriceSnapshot: 0.01,
+            gstRateSnapshot: 0,
+            lineTotal: 0.02,
+          },
+        ],
+      });
+
+    expect(res.status).toBe(201);
+    const order = res.body.order;
+
+    // perUnit = 100 (base) + 20 (variant) + 15 (addon) = 135; x2 qty = 270
+    expect(order.subtotal).toBe(270);
+    expect(order.taxAmount).toBe(13.5); // 270 * 5%
+    expect(order.totalAmount).toBe(283.5);
+    expect(order.status).toBe('pending');
+    expect(order.paymentStatus).toBe('unpaid');
+    expect(order.orderNumber).toMatch(/^ORD-\d{5}$/);
+
+    const line = order.items[0];
+    expect(line.itemNameSnapshot).not.toBe('HACKED FREE ITEM');
+    expect(line.unitPriceSnapshot).toBe(100);
+    expect(line.gstRateSnapshot).toBe(5);
+    expect(line.variantNameSnapshot).toBe('Large');
+    expect(line.variantPriceDeltaSnapshot).toBe(20);
+    expect(line.lineTotal).toBe(270);
+    expect(line.addons[0].addonNameSnapshot).toBe('Extra Cheese');
+    expect(line.addons[0].addonPriceSnapshot).toBe(15);
+    expect(line.kitchenStatus).toBe('new');
+  });
+
+  it('rejects an order for a menu item that is not currently available', async () => {
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id);
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/menu-items/${item.id}/availability`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ isAvailable: false });
+
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        orderType: 'dine_in',
+        tableSessionId: sessionId,
+        items: [{ menuItemId: item.id, quantity: 1 }],
+      });
+    expect(res.status).toBe(400);
+  });
+
+  it('rejects a menuItemId that does not belong to this restaurant (tenant isolation on menu items)', async () => {
+    const other = await registerRestaurant('OrdersOtherTenantMenu');
+    const otherCategory = await createCategory(other.token, other.restaurantId);
+    const otherItem = await createMenuItem(other.token, other.restaurantId, otherCategory.id);
+
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({
+        orderType: 'dine_in',
+        tableSessionId: sessionId,
+        items: [{ menuItemId: otherItem.id, quantity: 1 }],
+      });
+    expect(res.status).toBe(400);
+  });
+
+  it('requires an active tableSessionId for dine_in orders', async () => {
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'dine_in', items: [{ menuItemId: itemId, quantity: 1 }] });
+    expect(res.status).toBe(400);
+  });
+
+  it('allows a takeaway order with no table at all', async () => {
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', items: [{ menuItemId: itemId, quantity: 1 }] });
+    expect(res.status).toBe(201);
+    expect(res.body.order.tableId).toBeNull();
+    expect(res.body.order.tableSessionId).toBeNull();
+  });
+});
+
+describe('Idempotency key dedup', () => {
+  let ownerToken: string;
+  let restaurantId: string;
+  let itemId: string;
+
+  beforeAll(async () => {
+    const owner = await registerRestaurant('OrdersIdempotency');
+    ownerToken = owner.token;
+    restaurantId = owner.restaurantId;
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id);
+    itemId = item.id;
+  });
+
+  it('submitting the same idempotencyKey twice sequentially returns the SAME order, not a duplicate', async () => {
+    const idempotencyKey = randomUUID();
+    const body = { orderType: 'takeaway', items: [{ menuItemId: itemId, quantity: 1 }], idempotencyKey };
+
+    const first = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send(body);
+    expect(first.status).toBe(201);
+
+    const second = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send(body);
+    expect(second.status).toBe(201);
+
+    expect(second.body.order.id).toBe(first.body.order.id);
+    expect(second.body.order.orderNumber).toBe(first.body.order.orderNumber);
+
+    const list = await request(app)
+      .get(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const matching = list.body.orders.filter((o: { idempotencyKey: string | null }) => o.idempotencyKey === idempotencyKey);
+    expect(matching).toHaveLength(1);
+  });
+
+  it('CONCURRENCY: the same idempotencyKey submitted simultaneously still creates exactly one order', async () => {
+    const idempotencyKey = randomUUID();
+    const body = { orderType: 'takeaway', items: [{ menuItemId: itemId, quantity: 1 }], idempotencyKey };
+
+    const [res1, res2] = await Promise.all([
+      request(app)
+        .post(`/api/restaurants/${restaurantId}/orders`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send(body),
+      request(app)
+        .post(`/api/restaurants/${restaurantId}/orders`)
+        .set('Authorization', `Bearer ${ownerToken}`)
+        .send(body),
+    ]);
+
+    expect(res1.status).toBe(201);
+    expect(res2.status).toBe(201);
+    expect(res1.body.order.id).toBe(res2.body.order.id);
+
+    const list = await request(app)
+      .get(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const matching = list.body.orders.filter((o: { idempotencyKey: string | null }) => o.idempotencyKey === idempotencyKey);
+    expect(matching).toHaveLength(1);
+  });
+});
+
+describe('CONCURRENCY: order number uniqueness', () => {
+  it('fires several simultaneous order-creation requests and gets all-unique order numbers', async () => {
+    const owner = await registerRestaurant('OrdersNumberConcurrency');
+    const category = await createCategory(owner.token, owner.restaurantId);
+    const item = await createMenuItem(owner.token, owner.restaurantId, category.id);
+
+    const concurrency = 8;
+    const responses = await Promise.all(
+      Array.from({ length: concurrency }, () =>
+        request(app)
+          .post(`/api/restaurants/${owner.restaurantId}/orders`)
+          .set('Authorization', `Bearer ${owner.token}`)
+          .send({ orderType: 'takeaway', items: [{ menuItemId: item.id, quantity: 1 }] }),
+      ),
+    );
+
+    for (const res of responses) {
+      expect(res.status).toBe(201);
+    }
+
+    const orderNumbers = responses.map((r) => r.body.order.orderNumber as string);
+    expect(new Set(orderNumbers).size).toBe(concurrency);
+  });
+});
+
+describe('Public QR ordering flow', () => {
+  let restaurantId: string;
+  let ownerToken: string;
+  let tableId: string;
+  let qrToken: string;
+  let itemId: string;
+
+  beforeAll(async () => {
+    const owner = await registerRestaurant('PublicQrOrders');
+    ownerToken = owner.token;
+    restaurantId = owner.restaurantId;
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    tableId = table.id;
+    qrToken = table.qrToken;
+
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id, { basePrice: 50, gstRate: 10 });
+    itemId = item.id;
+  });
+
+  it('GET /api/public/tables/:qrToken resolves the restaurant + table, with no auth', async () => {
+    const res = await request(app).get(`/api/public/tables/${qrToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.restaurant.id).toBe(restaurantId);
+    expect(res.body.table.id).toBe(tableId);
+    expect(res.body.table.status).toBe('available');
+  });
+
+  it('404s for an unknown qrToken', async () => {
+    const res = await request(app).get('/api/public/tables/not-a-real-token');
+    expect(res.status).toBe(404);
+  });
+
+  it('places an order via qrToken (no auth), auto-opening a session, and links the order to it', async () => {
+    const idempotencyKey = randomUUID();
+    const res = await request(app).post(`/api/public/tables/${qrToken}/orders`).send({
+      customerName: 'Walk-in Guest',
+      customerPhone: '+911234567890',
+      items: [{ menuItemId: itemId, quantity: 3 }],
+      idempotencyKey,
+    });
+
+    expect(res.status).toBe(201);
+    const order = res.body.order;
+    expect(order.orderType).toBe('dine_in');
+    expect(order.tableId).toBe(tableId);
+    expect(order.tableSessionId).toBeTruthy();
+    expect(order.createdByUserId).toBeNull();
+    expect(order.subtotal).toBe(150); // 50 * 3
+    expect(order.taxAmount).toBe(15); // 10%
+    expect(order.totalAmount).toBe(165);
+
+    // Table now shows an active session, and it's the SAME session the order references.
+    const tableRes = await request(app)
+      .get(`/api/restaurants/${restaurantId}/tables/${tableId}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(tableRes.body.table.status).toBe('occupied');
+    const activeSessions = tableRes.body.table.sessions.filter((s: { status: string }) => s.status === 'active');
+    expect(activeSessions).toHaveLength(1);
+    expect(activeSessions[0].id).toBe(order.tableSessionId);
+
+    // The order is visible to staff too.
+    const staffView = await request(app)
+      .get(`/api/restaurants/${restaurantId}/orders/${order.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(staffView.status).toBe(200);
+    expect(staffView.body.order.id).toBe(order.id);
+  });
+
+  it('public order-status lookup returns the order scoped only by its own id', async () => {
+    const createRes = await request(app).post(`/api/public/tables/${qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+    });
+    expect(createRes.status).toBe(201);
+    const orderId = createRes.body.order.id;
+
+    const statusRes = await request(app).get(`/api/public/orders/${orderId}`);
+    expect(statusRes.status).toBe(200);
+    expect(statusRes.body.order.id).toBe(orderId);
+    expect(statusRes.body.order.status).toBe('pending');
+
+    const unknown = await request(app).get(`/api/public/orders/${randomUUID()}`);
+    expect(unknown.status).toBe(404);
+  });
+
+  it('rejects placing an order against an out_of_service table', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/tables/${table.id}/status`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'out_of_service' });
+
+    const res = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+    });
+    expect(res.status).toBe(409);
+  });
+
+  it('a second public order from the same table reuses the already-open session rather than erroring', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+
+    const first = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+    });
+    expect(first.status).toBe(201);
+
+    const second = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
+      items: [{ menuItemId: itemId, quantity: 1 }],
+    });
+    expect(second.status).toBe(201);
+    expect(second.body.order.tableSessionId).toBe(first.body.order.tableSessionId);
+  });
+});
+
+describe('Order status state machine + permission split (kitchen.manage vs orders.manage)', () => {
+  let restaurantId: string;
+  let ownerToken: string;
+  let managerToken: string;
+  let cashierToken: string;
+  let kitchenToken: string;
+  let waiterToken: string;
+  let floorId: string;
+  let itemId: string;
+
+  beforeAll(async () => {
+    ownerToken = await login('owner@goldenspoon.demo', 'Password123!');
+    managerToken = await login('manager@goldenspoon.demo', 'Password123!');
+    cashierToken = await login('cashier@goldenspoon.demo', 'Password123!');
+    kitchenToken = await login('kitchen@goldenspoon.demo', 'Password123!');
+    waiterToken = await login('waiter@goldenspoon.demo', 'Password123!');
+    restaurantId = await restaurantIdFor(ownerToken);
+
+    const floor = await createFloor(ownerToken, restaurantId, `Status Floor ${randomUUID()}`);
+    floorId = floor.id;
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id);
+    itemId = item.id;
+  });
+
+  async function createDineInOrder(creatorToken: string) {
+    const table = await createTable(ownerToken, restaurantId, floorId);
+    const session = await openSession(ownerToken, restaurantId, table.id);
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${creatorToken}`)
+      .send({ orderType: 'dine_in', tableSessionId: session.id, items: [{ menuItemId: itemId, quantity: 1 }] });
+    expect(res.status).toBe(201);
+    return res.body.order;
+  }
+
+  it('kitchen_staff cannot create orders (lacks orders.create)', async () => {
+    const table = await createTable(ownerToken, restaurantId, floorId);
+    const session = await openSession(ownerToken, restaurantId, table.id);
+    const res = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ orderType: 'dine_in', tableSessionId: session.id, items: [{ menuItemId: itemId, quantity: 1 }] });
+    expect(res.status).toBe(403);
+  });
+
+  it('rejects an invalid status jump (pending -> served, skipping kitchen states)', async () => {
+    const order = await createDineInOrder(waiterToken);
+    const res = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ status: 'served' });
+    expect(res.status).toBe(400);
+  });
+
+  it('kitchen_staff can advance accepted -> preparing -> ready, but NOT served/completed', async () => {
+    const order = await createDineInOrder(waiterToken);
+
+    const accepted = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ status: 'accepted' });
+    expect(accepted.status).toBe(200);
+    expect(accepted.body.order.status).toBe('accepted');
+
+    const preparing = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ status: 'preparing' });
+    expect(preparing.status).toBe(200);
+
+    const ready = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ status: 'ready' });
+    expect(ready.status).toBe(200);
+    expect(ready.body.order.status).toBe('ready');
+
+    const servedByKitchen = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ status: 'served' });
+    expect(servedByKitchen.status).toBe(403);
+
+    // cashier (orders.manage) CAN close it out.
+    const served = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ status: 'served' });
+    expect(served.status).toBe(200);
+
+    const completed = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ status: 'completed' });
+    expect(completed.status).toBe(200);
+    expect(completed.body.order.status).toBe('completed');
+
+    // Terminal - no further transition allowed.
+    const afterTerminal = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${managerToken}`)
+      .send({ status: 'cancelled', cancelReason: 'too late' });
+    expect(afterTerminal.status).toBe(400);
+  });
+
+  it('waiter can create orders but cannot advance kitchen status', async () => {
+    const order = await createDineInOrder(waiterToken);
+    const res = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${waiterToken}`)
+      .send({ status: 'accepted' });
+    expect(res.status).toBe(403);
+  });
+
+  it('per-item kitchen status requires kitchen.manage, waiter is rejected', async () => {
+    const order = await createDineInOrder(waiterToken);
+    const itemOnOrder = order.items[0];
+
+    const waiterAttempt = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/items/${itemOnOrder.id}/kitchen-status`)
+      .set('Authorization', `Bearer ${waiterToken}`)
+      .send({ kitchenStatus: 'accepted' });
+    expect(waiterAttempt.status).toBe(403);
+
+    const kitchenAttempt = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/items/${itemOnOrder.id}/kitchen-status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ kitchenStatus: 'accepted' });
+    expect(kitchenAttempt.status).toBe(200);
+    expect(kitchenAttempt.body.item.kitchenStatus).toBe('accepted');
+
+    const invalidJump = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/items/${itemOnOrder.id}/kitchen-status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ kitchenStatus: 'served' });
+    expect(invalidJump.status).toBe(400);
+  });
+
+  it('cancel requires orders.manage - kitchen_staff is rejected, cashier can cancel with a reason', async () => {
+    const order = await createDineInOrder(waiterToken);
+
+    const kitchenAttempt = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${kitchenToken}`)
+      .send({ status: 'cancelled', cancelReason: 'customer left' });
+    expect(kitchenAttempt.status).toBe(403);
+
+    const noReason = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ status: 'cancelled' });
+    expect(noReason.status).toBe(400);
+
+    const cancelled = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/orders/${order.id}/status`)
+      .set('Authorization', `Bearer ${cashierToken}`)
+      .send({ status: 'cancelled', cancelReason: 'customer left' });
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body.order.status).toBe('cancelled');
+    expect(cancelled.body.order.cancelReason).toBe('customer left');
+  });
+});
+
+describe('Tenant isolation for orders', () => {
+  it("restaurant A's staff cannot create, list, or view orders against restaurant B", async () => {
+    const a = await registerRestaurant('OrdersTenantA');
+    const b = await registerRestaurant('OrdersTenantB');
+
+    const categoryB = await createCategory(b.token, b.restaurantId);
+    const itemB = await createMenuItem(b.token, b.restaurantId, categoryB.id);
+
+    const createAsA = await request(app)
+      .post(`/api/restaurants/${b.restaurantId}/orders`)
+      .set('Authorization', `Bearer ${a.token}`)
+      .send({ orderType: 'takeaway', items: [{ menuItemId: itemB.id, quantity: 1 }] });
+    expect(createAsA.status).toBe(403);
+
+    const listAsA = await request(app)
+      .get(`/api/restaurants/${b.restaurantId}/orders`)
+      .set('Authorization', `Bearer ${a.token}`);
+    expect(listAsA.status).toBe(403);
+
+    // B creates its own order; A still can't view it even by direct id.
+    const bOrder = await request(app)
+      .post(`/api/restaurants/${b.restaurantId}/orders`)
+      .set('Authorization', `Bearer ${b.token}`)
+      .send({ orderType: 'takeaway', items: [{ menuItemId: itemB.id, quantity: 1 }] });
+    expect(bOrder.status).toBe(201);
+
+    const viewAsA = await request(app)
+      .get(`/api/restaurants/${b.restaurantId}/orders/${bOrder.body.order.id}`)
+      .set('Authorization', `Bearer ${a.token}`);
+    expect(viewAsA.status).toBe(403);
+  });
+
+  it("A's QR token can never place an order against restaurant B", async () => {
+    const a = await registerRestaurant('OrdersTenantQrA');
+    const floorA = await createFloor(a.token, a.restaurantId);
+    const tableA = await createTable(a.token, a.restaurantId, floorA.id);
+    const categoryA = await createCategory(a.token, a.restaurantId);
+    const itemA = await createMenuItem(a.token, a.restaurantId, categoryA.id);
+
+    const res = await request(app).post(`/api/public/tables/${tableA.qrToken}/orders`).send({
+      items: [{ menuItemId: itemA.id, quantity: 1 }],
+    });
+    expect(res.status).toBe(201);
+    expect(res.body.order.restaurantId).toBe(a.restaurantId);
+  });
+});
