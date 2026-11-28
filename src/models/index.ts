@@ -18,6 +18,7 @@ import { initCustomerModel, Customer } from './Customer';
 import { initOrderModel, Order } from './Order';
 import { initOrderItemModel, OrderItem } from './OrderItem';
 import { initOrderItemAddonModel, OrderItemAddon } from './OrderItemAddon';
+import { initRefreshTokenModel, RefreshToken } from './RefreshToken';
 
 initRoleModel(sequelize);
 initPermissionModel(sequelize);
@@ -38,6 +39,7 @@ initCustomerModel(sequelize);
 initOrderModel(sequelize);
 initOrderItemModel(sequelize);
 initOrderItemAddonModel(sequelize);
+initRefreshTokenModel(sequelize);
 
 // Role <-> Permission (many-to-many via RolePermission)
 Role.belongsToMany(Permission, {
@@ -144,6 +146,10 @@ OrderItemAddon.belongsTo(OrderItem, { foreignKey: 'orderItemId', as: 'orderItem'
 MenuItemAddon.hasMany(OrderItemAddon, { foreignKey: 'addonId', as: 'orderItemAddons' });
 OrderItemAddon.belongsTo(MenuItemAddon, { foreignKey: 'addonId', as: 'addon' });
 
+// A user can have many concurrent sessions (one refresh-token row each).
+User.hasMany(RefreshToken, { foreignKey: 'userId', as: 'refreshTokens' });
+RefreshToken.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
 export {
   sequelize,
   Role,
@@ -165,4 +171,5 @@ export {
   Order,
   OrderItem,
   OrderItemAddon,
+  RefreshToken,
 };

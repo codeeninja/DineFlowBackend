@@ -1,0 +1,46 @@
+import path from 'path';
+import dotenv from 'dotenv';
+
+const nodeEnv = process.env.NODE_ENV || 'development';
+
+// Load environment-specific file first (e.g. .env.test), then fall back to
+// the generic .env for any keys it doesn't define.
+dotenv.config({ path: path.resolve(__dirname, '../../', `.env.${nodeEnv}`) });
+dotenv.config({ path: path.resolve(__dirname, '../../', '.env') });
+
+function required(name: string, fallback?: string): string {
+  const value = process.env[name] ?? fallback;
+  if (value === undefined) {
+    throw new Error(`Missing required environment variable: ${name}`);
+  }
+  return value;
+}
+
+export const env = {
+  nodeEnv,
+  isProduction: nodeEnv === 'production',
+  isTest: nodeEnv === 'test',
+  port: Number(process.env.PORT || 4000),
+
+  db: {
+    host: required('DB_HOST', 'localhost'),
+    port: Number(required('DB_PORT', '5432')),
+    name: required('DB_NAME'),
+    user: required('DB_USER'),
+    password: required('DB_PASSWORD'),
+  },
+
+  jwt: {
+    accessSecret: required('JWT_ACCESS_SECRET'),
+    refreshSecret: required('JWT_REFRESH_SECRET'),
+    accessExpiresIn: process.env.JWT_ACCESS_EXPIRES_IN || '15m',
+    refreshExpiresIn: process.env.JWT_REFRESH_EXPIRES_IN || '7d',
+  },
+
+  clientUrl: process.env.CLIENT_URL || 'http://localhost:5173',
+  cookieSecure: process.env.COOKIE_SECURE === 'true',
+
+  passwordResetTokenTtlMinutes: Number(process.env.PASSWORD_RESET_TOKEN_TTL_MINUTES || 30),
+
+  emailFrom: process.env.EMAIL_FROM || 'no-reply@dineflow.local',
+};

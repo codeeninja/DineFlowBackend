@@ -8,7 +8,7 @@ export const createReservationSchema = z.object({
   partySize: z.number().int().min(1, 'Party size must be at least 1').max(100),
   reservationTime: z.coerce.date({ errorMap: () => ({ message: 'A valid reservationTime is required' }) }),
   durationMinutes: z.number().int().min(15).max(600).optional(),
-  specialRequests: z.string().trim().max(2000).optional(),
+  specialRequests: z.string().trim().max(2000).nullable().optional(),
 });
 export type CreateReservationInput = z.infer<typeof createReservationSchema>;
 
