@@ -10,6 +10,7 @@ import tableRoutes from './tableRoutes';
 import reservationRoutes from './reservationRoutes';
 import orderRoutes from './orderRoutes';
 import publicOrderRoutes from './publicOrderRoutes';
+import customerRoutes from './customerRoutes';
 
 const router = Router();
 
@@ -25,6 +26,10 @@ router.use('/restaurants', floorRoutes);
 router.use('/restaurants', tableRoutes);
 router.use('/restaurants', reservationRoutes);
 router.use('/restaurants', orderRoutes);
+// Customer CRM module - own sub-paths (/:id/customers, /:id/customers/:customerId,
+// /:id/customers/:customerId/orders, /:id/customers/:customerId/feedback), no
+// conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', customerRoutes);
 router.use('/platform', platformRoutes);
 router.use('/public', publicMenuRoutes);
 // Mounted alongside publicMenuRoutes at the same '/public' prefix - own

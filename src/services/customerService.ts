@@ -1,5 +1,14 @@
-import { Transaction } from 'sequelize';
-import { Customer } from '../models';
+import { Op, Transaction, WhereOptions } from 'sequelize';
+import { Customer, CustomerFeedback, Order } from '../models';
+import { ApiError } from '../utils/ApiError';
+import { reconcileLoyaltyForCustomer } from './loyaltyService';
+import type {
+  CreateCustomerInput,
+  CreateFeedbackInput,
+  CustomerSearchQuery,
+  PaginationQuery,
+  UpdateCustomerInput,
+} from '../validation/customerSchemas';
 
 /**
  * Repeat-customer lookup by phone, scoped per restaurant (see docs/erd.md -
@@ -40,4 +49,207 @@ export async function findOrCreateCustomer(
     },
     { transaction },
   );
+}
+
+// ---------------------------------------------------------------------------
+// Customer CRM (manual staff-facing search/CRUD + profile aggregation, on
+// top of the automatic find-or-create above). Access to every function below
+// is gated by the `customers.view` / `customers.manage` permissions at the
+// route layer (see routes/customerRoutes.ts) - this is the enforcement point
+// for the spec's "do not expose customer information to unauthorized staff"
+// requirement. kitchen_staff (and the `customer` role) hold neither
+// permission, so they get a 403 on every one of these routes - zero
+// visibility into customer PII, order history, spend, loyalty or feedback.
+// ---------------------------------------------------------------------------
+
+function round2(n: number): number {
+  return Math.round((n + Number.EPSILON) * 100) / 100;
+}
+
+function parsePagination(query: PaginationQuery) {
+  const page = Math.max(1, query.page ?? 1);
+  const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 20));
+  return { page, pageSize, offset: (page - 1) * pageSize, limit: pageSize };
+}
+
+function serializeCustomer(customer: Customer) {
+  return {
+    id: customer.id,
+    restaurantId: customer.restaurantId,
+    phone: customer.phone,
+    name: customer.name,
+    email: customer.email,
+    loyaltyPoints: customer.loyaltyPoints,
+    preferences: customer.preferences,
+    notes: customer.notes,
+    createdAt: customer.createdAt,
+    updatedAt: customer.updatedAt,
+  };
+}
+
+function serializeFeedback(feedback: CustomerFeedback) {
+  return {
+    id: feedback.id,
+    restaurantId: feedback.restaurantId,
+    customerId: feedback.customerId,
+    orderId: feedback.orderId,
+    rating: feedback.rating,
+    comment: feedback.comment,
+    createdAt: feedback.createdAt,
+    updatedAt: feedback.updatedAt,
+  };
+}
+
+async function findOwnedCustomer(restaurantId: string, customerId: string): Promise<Customer> {
+  const customer = await Customer.findOne({ where: { id: customerId, restaurantId } });
+  if (!customer) {
+    throw ApiError.notFound('Customer not found');
+  }
+  return customer;
+}
+
+/** Partial-match search by name OR phone, restaurant-scoped, paginated. */
+export async function searchCustomers(restaurantId: string, query: CustomerSearchQuery) {
+  const { page, pageSize, offset, limit } = parsePagination(query);
+
+  const term = query.q?.trim();
+  const where: WhereOptions = term
+    ? { restaurantId, [Op.or]: [{ name: { [Op.iLike]: `%${term}%` } }, { phone: { [Op.iLike]: `%${term}%` } }] }
+    : { restaurantId };
+
+  const { rows, count } = await Customer.findAndCountAll({
+    where,
+    order: [['createdAt', 'DESC']],
+    offset,
+    limit,
+  });
+
+  return {
+    customers: rows.map(serializeCustomer),
+    pagination: { page, pageSize, total: count, totalPages: Math.max(1, Math.ceil(count / pageSize)) },
+  };
+}
+
+/**
+ * Full profile: basic info (incl. loyalty balance, notes, preferences - all
+ * PII-gated by the route's `customers.view` permission), plus computed
+ * aggregates. `totalSpend` is a LIVE aggregate query over completed+paid
+ * orders (deliberately not a denormalized counter - see docs/erd.md), scoped
+ * to both this restaurant AND this customer. Order history itself is
+ * paginated separately via `listCustomerOrders` below, not embedded here.
+ */
+export async function getCustomerProfile(restaurantId: string, customerId: string) {
+  const customer = await findOwnedCustomer(restaurantId, customerId);
+
+  // Self-healing loyalty reconciliation (see loyaltyService.ts) - catches up
+  // on any completed+paid orders that haven't been awarded points yet before
+  // we read the balance back out.
+  await reconcileLoyaltyForCustomer(restaurantId, customerId);
+  await customer.reload();
+
+  const totalSpendRaw = await Order.sum('totalAmount', {
+    where: { restaurantId, customerId, status: 'completed', paymentStatus: 'paid' },
+  });
+  const totalOrders = await Order.count({ where: { restaurantId, customerId } });
+
+  return {
+    customer: serializeCustomer(customer),
+    totalSpend: round2(Number(totalSpendRaw) || 0),
+    totalOrders,
+  };
+}
+
+/** Manual staff-facing creation of a customer profile (not via order placement). */
+export async function createCustomerProfile(restaurantId: string, input: CreateCustomerInput) {
+  const existing = await Customer.findOne({ where: { restaurantId, phone: input.phone } });
+  if (existing) {
+    throw ApiError.conflict('A customer with this phone number already exists for this restaurant');
+  }
+
+  const customer = await Customer.create({
+    restaurantId,
+    phone: input.phone,
+    name: input.name,
+    email: input.email ?? null,
+    preferences: input.preferences ?? null,
+    notes: input.notes ?? null,
+  });
+
+  return serializeCustomer(customer);
+}
+
+export async function updateCustomerProfile(restaurantId: string, customerId: string, input: UpdateCustomerInput) {
+  const customer = await findOwnedCustomer(restaurantId, customerId);
+
+  if (input.phone !== undefined && input.phone !== customer.phone) {
+    const existing = await Customer.findOne({ where: { restaurantId, phone: input.phone } });
+    if (existing && existing.id !== customerId) {
+      throw ApiError.conflict('Another customer already uses this phone number');
+    }
+    customer.phone = input.phone;
+  }
+  if (input.name !== undefined) customer.name = input.name;
+  if (input.email !== undefined) customer.email = input.email;
+  if (input.preferences !== undefined) customer.preferences = input.preferences;
+  if (input.notes !== undefined) customer.notes = input.notes;
+
+  await customer.save();
+  return serializeCustomer(customer);
+}
+
+/** Paginated order history for one customer, scoped to this restaurant. */
+export async function listCustomerOrders(restaurantId: string, customerId: string, query: PaginationQuery) {
+  await findOwnedCustomer(restaurantId, customerId);
+  const { page, pageSize, offset, limit } = parsePagination(query);
+
+  const { rows, count } = await Order.findAndCountAll({
+    where: { restaurantId, customerId },
+    order: [['createdAt', 'DESC']],
+    offset,
+    limit,
+    attributes: ['id', 'orderNumber', 'orderType', 'status', 'paymentStatus', 'totalAmount', 'createdAt'],
+  });
+
+  return {
+    orders: rows.map((order) => ({
+      id: order.id,
+      orderNumber: order.orderNumber,
+      orderType: order.orderType,
+      status: order.status,
+      paymentStatus: order.paymentStatus,
+      totalAmount: order.totalAmount,
+      createdAt: order.createdAt,
+    })),
+    pagination: { page, pageSize, total: count, totalPages: Math.max(1, Math.ceil(count / pageSize)) },
+  };
+}
+
+export async function listCustomerFeedback(restaurantId: string, customerId: string) {
+  await findOwnedCustomer(restaurantId, customerId);
+  const rows = await CustomerFeedback.findAll({
+    where: { restaurantId, customerId },
+    order: [['createdAt', 'DESC']],
+  });
+  return rows.map(serializeFeedback);
+}
+
+export async function createCustomerFeedback(restaurantId: string, customerId: string, input: CreateFeedbackInput) {
+  await findOwnedCustomer(restaurantId, customerId);
+
+  if (input.orderId) {
+    const order = await Order.findOne({ where: { id: input.orderId, restaurantId, customerId } });
+    if (!order) {
+      throw ApiError.badRequest('orderId does not refer to an order by this customer in this restaurant');
+    }
+  }
+
+  const feedback = await CustomerFeedback.create({
+    restaurantId,
+    customerId,
+    orderId: input.orderId ?? null,
+    rating: input.rating,
+    comment: input.comment ?? null,
+  });
+
+  return serializeFeedback(feedback);
 }

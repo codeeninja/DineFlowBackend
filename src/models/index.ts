@@ -19,6 +19,8 @@ import { initOrderModel, Order } from './Order';
 import { initOrderItemModel, OrderItem } from './OrderItem';
 import { initOrderItemAddonModel, OrderItemAddon } from './OrderItemAddon';
 import { initRefreshTokenModel, RefreshToken } from './RefreshToken';
+import { initCustomerFeedbackModel, CustomerFeedback } from './CustomerFeedback';
+import { initLoyaltyLedgerModel, LoyaltyLedger } from './LoyaltyLedger';
 
 initRoleModel(sequelize);
 initPermissionModel(sequelize);
@@ -40,6 +42,8 @@ initOrderModel(sequelize);
 initOrderItemModel(sequelize);
 initOrderItemAddonModel(sequelize);
 initRefreshTokenModel(sequelize);
+initCustomerFeedbackModel(sequelize);
+initLoyaltyLedgerModel(sequelize);
 
 // Role <-> Permission (many-to-many via RolePermission)
 Role.belongsToMany(Permission, {
@@ -111,6 +115,18 @@ Reservation.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
 Restaurant.hasMany(Customer, { foreignKey: 'restaurantId', as: 'customers' });
 Customer.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
 
+// Customer CRM: feedback/ratings (per customer and optionally per order) and
+// the loyalty-points award ledger (one row per order that has ever accrued
+// points - see server/src/services/{customerService,loyaltyService}.ts).
+Restaurant.hasMany(CustomerFeedback, { foreignKey: 'restaurantId', as: 'customerFeedback' });
+CustomerFeedback.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Customer.hasMany(CustomerFeedback, { foreignKey: 'customerId', as: 'feedback' });
+CustomerFeedback.belongsTo(Customer, { foreignKey: 'customerId', as: 'customer' });
+
+Customer.hasMany(LoyaltyLedger, { foreignKey: 'customerId', as: 'loyaltyEntries' });
+LoyaltyLedger.belongsTo(Customer, { foreignKey: 'customerId', as: 'customer' });
+
 // Orders & order items (see server/src/services/orderService.ts for the
 // business logic that creates/transitions these).
 Restaurant.hasMany(Order, { foreignKey: 'restaurantId', as: 'orders' });
@@ -130,6 +146,12 @@ Order.belongsTo(Customer, { foreignKey: 'customerId', as: 'customer' });
 
 User.hasMany(Order, { foreignKey: 'createdByUserId', as: 'createdOrders' });
 Order.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
+
+Order.hasMany(CustomerFeedback, { foreignKey: 'orderId', as: 'feedback' });
+CustomerFeedback.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+Order.hasOne(LoyaltyLedger, { foreignKey: 'orderId', as: 'loyaltyEntry' });
+LoyaltyLedger.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
 
 Order.hasMany(OrderItem, { foreignKey: 'orderId', as: 'items' });
 OrderItem.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
@@ -172,4 +194,6 @@ export {
   OrderItem,
   OrderItemAddon,
   RefreshToken,
+  CustomerFeedback,
+  LoyaltyLedger,
 };
