@@ -19,6 +19,16 @@ import { initOrderModel, Order } from './Order';
 import { initOrderItemModel, OrderItem } from './OrderItem';
 import { initOrderItemAddonModel, OrderItemAddon } from './OrderItemAddon';
 import { initRefreshTokenModel, RefreshToken } from './RefreshToken';
+import { initInvoiceModel, Invoice } from './Invoice';
+import { initPaymentModel, Payment } from './Payment';
+import { initRefundModel, Refund } from './Refund';
+import { initSupplierModel, Supplier } from './Supplier';
+import { initIngredientModel, Ingredient } from './Ingredient';
+import { initRecipeIngredientModel, RecipeIngredient } from './RecipeIngredient';
+import { initStockMovementModel, StockMovement } from './StockMovement';
+import { initPurchaseOrderModel, PurchaseOrder } from './PurchaseOrder';
+import { initPurchaseOrderItemModel, PurchaseOrderItem } from './PurchaseOrderItem';
+import { initExpenseModel, Expense } from './Expense';
 import { initCustomerFeedbackModel, CustomerFeedback } from './CustomerFeedback';
 import { initLoyaltyLedgerModel, LoyaltyLedger } from './LoyaltyLedger';
 
@@ -42,6 +52,16 @@ initOrderModel(sequelize);
 initOrderItemModel(sequelize);
 initOrderItemAddonModel(sequelize);
 initRefreshTokenModel(sequelize);
+initInvoiceModel(sequelize);
+initPaymentModel(sequelize);
+initRefundModel(sequelize);
+initSupplierModel(sequelize);
+initIngredientModel(sequelize);
+initRecipeIngredientModel(sequelize);
+initStockMovementModel(sequelize);
+initPurchaseOrderModel(sequelize);
+initPurchaseOrderItemModel(sequelize);
+initExpenseModel(sequelize);
 initCustomerFeedbackModel(sequelize);
 initLoyaltyLedgerModel(sequelize);
 
@@ -172,6 +192,88 @@ OrderItemAddon.belongsTo(MenuItemAddon, { foreignKey: 'addonId', as: 'addon' });
 User.hasMany(RefreshToken, { foreignKey: 'userId', as: 'refreshTokens' });
 RefreshToken.belongsTo(User, { foreignKey: 'userId', as: 'user' });
 
+// Billing: Invoices (one per order), Payments (many per order - partial/
+// split payments by method) and Refunds (many per payment). See
+// server/src/services/billingService.ts for the business logic.
+Order.hasOne(Invoice, { foreignKey: 'orderId', as: 'invoice' });
+Invoice.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+Restaurant.hasMany(Invoice, { foreignKey: 'restaurantId', as: 'invoices' });
+Invoice.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Order.hasMany(Payment, { foreignKey: 'orderId', as: 'payments' });
+Payment.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
+
+Restaurant.hasMany(Payment, { foreignKey: 'restaurantId', as: 'payments' });
+Payment.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(Payment, { foreignKey: 'recordedByUserId', as: 'recordedPayments' });
+Payment.belongsTo(User, { foreignKey: 'recordedByUserId', as: 'recordedByUser' });
+
+Payment.hasMany(Refund, { foreignKey: 'paymentId', as: 'refunds' });
+Refund.belongsTo(Payment, { foreignKey: 'paymentId', as: 'payment' });
+
+User.hasMany(Refund, { foreignKey: 'authorizedByUserId', as: 'authorizedRefunds' });
+Refund.belongsTo(User, { foreignKey: 'authorizedByUserId', as: 'authorizedByUser' });
+
+// Inventory: Suppliers -> Ingredients -> Recipes (per MenuItem) / Purchase
+// Orders -> Stock Movements (the audit trail). See
+// server/src/services/{ingredientService,recipeService,purchaseOrderService,
+// stockService}.ts for the business logic.
+Restaurant.hasMany(Supplier, { foreignKey: 'restaurantId', as: 'suppliers' });
+Supplier.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Restaurant.hasMany(Ingredient, { foreignKey: 'restaurantId', as: 'ingredients' });
+Ingredient.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Supplier.hasMany(Ingredient, { foreignKey: 'supplierId', as: 'ingredients' });
+Ingredient.belongsTo(Supplier, { foreignKey: 'supplierId', as: 'supplier' });
+
+MenuItem.hasMany(RecipeIngredient, { foreignKey: 'menuItemId', as: 'recipeIngredients' });
+RecipeIngredient.belongsTo(MenuItem, { foreignKey: 'menuItemId', as: 'menuItem' });
+
+Ingredient.hasMany(RecipeIngredient, { foreignKey: 'ingredientId', as: 'recipeLines' });
+RecipeIngredient.belongsTo(Ingredient, { foreignKey: 'ingredientId', as: 'ingredient' });
+
+Restaurant.hasMany(StockMovement, { foreignKey: 'restaurantId', as: 'stockMovements' });
+StockMovement.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Ingredient.hasMany(StockMovement, { foreignKey: 'ingredientId', as: 'stockMovements' });
+StockMovement.belongsTo(Ingredient, { foreignKey: 'ingredientId', as: 'ingredient' });
+
+Order.hasMany(StockMovement, { foreignKey: 'relatedOrderId', as: 'stockMovements' });
+StockMovement.belongsTo(Order, { foreignKey: 'relatedOrderId', as: 'relatedOrder' });
+
+OrderItem.hasMany(StockMovement, { foreignKey: 'relatedOrderItemId', as: 'stockMovements' });
+StockMovement.belongsTo(OrderItem, { foreignKey: 'relatedOrderItemId', as: 'relatedOrderItem' });
+
+User.hasMany(StockMovement, { foreignKey: 'performedByUserId', as: 'performedStockMovements' });
+StockMovement.belongsTo(User, { foreignKey: 'performedByUserId', as: 'performedByUser' });
+
+Restaurant.hasMany(PurchaseOrder, { foreignKey: 'restaurantId', as: 'purchaseOrders' });
+PurchaseOrder.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Supplier.hasMany(PurchaseOrder, { foreignKey: 'supplierId', as: 'purchaseOrders' });
+PurchaseOrder.belongsTo(Supplier, { foreignKey: 'supplierId', as: 'supplier' });
+
+User.hasMany(PurchaseOrder, { foreignKey: 'createdByUserId', as: 'createdPurchaseOrders' });
+PurchaseOrder.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
+
+PurchaseOrder.hasMany(PurchaseOrderItem, { foreignKey: 'purchaseOrderId', as: 'items' });
+PurchaseOrderItem.belongsTo(PurchaseOrder, { foreignKey: 'purchaseOrderId', as: 'purchaseOrder' });
+
+Ingredient.hasMany(PurchaseOrderItem, { foreignKey: 'ingredientId', as: 'purchaseOrderItems' });
+PurchaseOrderItem.belongsTo(Ingredient, { foreignKey: 'ingredientId', as: 'ingredient' });
+
+StockMovement.belongsTo(PurchaseOrder, { foreignKey: 'relatedPurchaseOrderId', as: 'relatedPurchaseOrder' });
+PurchaseOrder.hasMany(StockMovement, { foreignKey: 'relatedPurchaseOrderId', as: 'stockMovements' });
+
+Restaurant.hasMany(Expense, { foreignKey: 'restaurantId', as: 'expenses' });
+Expense.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(Expense, { foreignKey: 'addedByUserId', as: 'addedExpenses' });
+Expense.belongsTo(User, { foreignKey: 'addedByUserId', as: 'addedByUser' });
+
 export {
   sequelize,
   Role,
@@ -194,6 +296,16 @@ export {
   OrderItem,
   OrderItemAddon,
   RefreshToken,
+  Invoice,
+  Payment,
+  Refund,
+  Supplier,
+  Ingredient,
+  RecipeIngredient,
+  StockMovement,
+  PurchaseOrder,
+  PurchaseOrderItem,
+  Expense,
   CustomerFeedback,
   LoyaltyLedger,
 };

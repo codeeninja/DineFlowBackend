@@ -10,12 +10,13 @@ import {
   RestaurantTable,
   TableSession,
 } from '../models';
-import type { OrderStatus, OrderType } from '../models/Order';
+import type { OrderStatus, OrderType, PaymentStatus } from '../models/Order';
 import type { ItemKitchenStatus } from '../models/OrderItem';
 import { ApiError } from '../utils/ApiError';
 import { findOrCreateCustomer } from './customerService';
 import { emitOrderCreated, emitOrderStatusChanged, emitOrderItemStatusChanged } from '../realtime/orderEvents';
 import type { OrderItemInput } from '../validation/orderSchemas';
+import { deductStockForOrderItem } from './stockService';
 
 function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
@@ -606,6 +607,18 @@ export async function updateOrderItemKitchenStatus(
 
     orderItem.kitchenStatus = nextStatus;
     await orderItem.save({ transaction });
+
+    // Inventory integration (additive - see server/src/services/stockService.ts):
+    // recipe-based stock deduction fires exactly once, when an item first
+    // reaches "preparing" - the point the kitchen actually starts using the
+    // ingredients, and (per the state machine above) a status this item can
+    // only ever pass through once. Runs inside THIS SAME transaction, using
+    // the already-locked `orderItem` row, so the kitchen-status write and
+    // the stock deduction commit or roll back together.
+    if (nextStatus === 'preparing') {
+      await deductStockForOrderItem(transaction, restaurantId, orderItem);
+    }
+
     return orderItem;
   });
 
@@ -613,3 +626,34 @@ export async function updateOrderItemKitchenStatus(
   emitOrderItemStatusChanged(restaurantId, orderId, serialized);
   return serialized;
 }
+
+// ---------------------------------------------------------------------------
+// Billing integration (additive - see server/src/services/billingService.ts)
+// ---------------------------------------------------------------------------
+
+/**
+ * Additive, billing-only entry point: flips an order's `paymentStatus`
+ * (unpaid -> paid -> refunded) after billingService.ts records a completed
+ * payment or processes a refund. Deliberately does NOT touch `status` (the
+ * kitchen/front-of-house state machine above) - `paymentStatus` is an
+ * orthogonal axis, exactly as modeled on the Order itself. The caller is
+ * expected to have already loaded+locked (`FOR UPDATE`) the order row within
+ * its OWN transaction and to pass that same transaction here, since
+ * billingService owns the lock while applying its payment/refund business
+ * rules (amount validation, idempotency, etc.) - this helper only persists
+ * the resulting status.
+ */
+export async function setOrderPaymentStatus(
+  order: Order,
+  paymentStatus: PaymentStatus,
+  transaction: Transaction,
+): Promise<void> {
+  order.paymentStatus = paymentStatus;
+  await order.save({ transaction });
+}
+
+/** Re-exported so billingService.ts can emit the same live-update event
+ * order status changes already use, instead of inventing a parallel one -
+ * payment completion/refund changes `paymentStatus` on the order, which the
+ * Orders/KDS dashboards should reflect live exactly like a status change. */
+export { emitOrderStatusChanged };

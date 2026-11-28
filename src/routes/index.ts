@@ -10,7 +10,14 @@ import tableRoutes from './tableRoutes';
 import reservationRoutes from './reservationRoutes';
 import orderRoutes from './orderRoutes';
 import publicOrderRoutes from './publicOrderRoutes';
+import billingRoutes from './billingRoutes';
+import supplierRoutes from './supplierRoutes';
+import ingredientRoutes from './ingredientRoutes';
+import recipeRoutes from './recipeRoutes';
+import purchaseOrderRoutes from './purchaseOrderRoutes';
+import expenseRoutes from './expenseRoutes';
 import customerRoutes from './customerRoutes';
+import reportRoutes from './reportRoutes';
 
 const router = Router();
 
@@ -26,10 +33,25 @@ router.use('/restaurants', floorRoutes);
 router.use('/restaurants', tableRoutes);
 router.use('/restaurants', reservationRoutes);
 router.use('/restaurants', orderRoutes);
+// Own sub-paths (/:id/orders/:orderId/invoice vs /:id/payments vs
+// /:id/payments/:paymentId/refund) - composes without conflicting with the
+// other routers mounted at '/restaurants' above.
+router.use('/restaurants', billingRoutes);
+// Inventory module - own sub-paths (/:id/suppliers, /:id/ingredients,
+// /:id/menu-items/:itemId/recipe, /:id/purchase-orders, /:id/expenses), no
+// conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', supplierRoutes);
+router.use('/restaurants', ingredientRoutes);
+router.use('/restaurants', recipeRoutes);
+router.use('/restaurants', purchaseOrderRoutes);
+router.use('/restaurants', expenseRoutes);
 // Customer CRM module - own sub-paths (/:id/customers, /:id/customers/:customerId,
 // /:id/customers/:customerId/orders, /:id/customers/:customerId/feedback), no
 // conflict with the other routers mounted at '/restaurants' above.
 router.use('/restaurants', customerRoutes);
+// Reports & Analytics module - own sub-paths (/:id/reports/...), read-only,
+// no conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', reportRoutes);
 router.use('/platform', platformRoutes);
 router.use('/public', publicMenuRoutes);
 // Mounted alongside publicMenuRoutes at the same '/public' prefix - own
