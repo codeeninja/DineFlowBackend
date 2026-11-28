@@ -13,6 +13,8 @@ import { initMenuItemAddonModel, MenuItemAddon } from './MenuItemAddon';
 import { initFloorModel, Floor } from './Floor';
 import { initRestaurantTableModel, RestaurantTable } from './RestaurantTable';
 import { initTableSessionModel, TableSession } from './TableSession';
+import { initTableSessionParticipantModel, TableSessionParticipant } from './TableSessionParticipant';
+import { initOtpVerificationModel, OtpVerification } from './OtpVerification';
 import { initReservationModel, Reservation } from './Reservation';
 import { initCustomerModel, Customer } from './Customer';
 import { initOrderModel, Order } from './Order';
@@ -46,6 +48,8 @@ initMenuItemAddonModel(sequelize);
 initFloorModel(sequelize);
 initRestaurantTableModel(sequelize);
 initTableSessionModel(sequelize);
+initTableSessionParticipantModel(sequelize);
+initOtpVerificationModel(sequelize);
 initReservationModel(sequelize);
 initCustomerModel(sequelize);
 initOrderModel(sequelize);
@@ -125,6 +129,12 @@ TableSession.belongsTo(RestaurantTable, { foreignKey: 'tableId', as: 'table' });
 User.hasMany(TableSession, { foreignKey: 'openedBy', as: 'openedTableSessions' });
 TableSession.belongsTo(User, { foreignKey: 'openedBy', as: 'openedByUser' });
 
+// Group ordering: verified participants of a table's active session (see
+// groupOrderService.ts). OtpVerification rows are looked up directly by id
+// and don't need a Sequelize association (never `include`d).
+TableSession.hasMany(TableSessionParticipant, { foreignKey: 'tableSessionId', as: 'participants' });
+TableSessionParticipant.belongsTo(TableSession, { foreignKey: 'tableSessionId', as: 'tableSession' });
+
 Restaurant.hasMany(Reservation, { foreignKey: 'restaurantId', as: 'reservations' });
 Reservation.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
 
@@ -166,6 +176,9 @@ Order.belongsTo(Customer, { foreignKey: 'customerId', as: 'customer' });
 
 User.hasMany(Order, { foreignKey: 'createdByUserId', as: 'createdOrders' });
 Order.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
+
+TableSessionParticipant.hasMany(Order, { foreignKey: 'participantId', as: 'orders' });
+Order.belongsTo(TableSessionParticipant, { foreignKey: 'participantId', as: 'participant' });
 
 Order.hasMany(CustomerFeedback, { foreignKey: 'orderId', as: 'feedback' });
 CustomerFeedback.belongsTo(Order, { foreignKey: 'orderId', as: 'order' });
@@ -290,6 +303,8 @@ export {
   Floor,
   RestaurantTable,
   TableSession,
+  TableSessionParticipant,
+  OtpVerification,
   Reservation,
   Customer,
   Order,

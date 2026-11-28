@@ -277,12 +277,24 @@ export async function closeSession(
   });
 }
 
-/** Used internally by reservationService when seating a reservation. */
+/**
+ * Used internally by reservationService when seating a reservation, and by
+ * groupOrderService when a group-ordering OTP verification completes.
+ * `groupCode` is only ever passed (non-null) by groupOrderService's
+ * `verifyCreateGroup` - staff-opened sessions and reservation seatings leave
+ * it null, since there's no customer group order to label. Anti-stranger
+ * protection for public/QR ordering now lives entirely in the OTP
+ * verification step (see groupOrderService.ts) rather than in this
+ * function - a single customer "device token" is no longer minted here,
+ * since a table's group order can legitimately have several participants on
+ * several devices.
+ */
 export async function openSessionWithinTransaction(
   transaction: Transaction,
   restaurantId: string,
   tableId: string,
   openedBy: string | null,
+  groupCode: string | null = null,
 ): Promise<{ table: RestaurantTable; session: TableSession }> {
   const table = await RestaurantTable.findOne({
     where: { id: tableId, restaurantId },
@@ -308,18 +320,8 @@ export async function openSessionWithinTransaction(
     throw ApiError.conflict('This table already has an active session.');
   }
 
-  // A customer-opened session (openedBy === null, i.e. a QR scan) gets a
-  // random guest token that only the device which opened it ever receives -
-  // this is what lets publicOrderService distinguish "the same customer
-  // ordering a second round" from "a different device scanning/photographing
-  // this table's QR code" (see publicOrderService.ts). Staff-opened sessions
-  // don't get one: there's no customer device to prove, and a public/QR
-  // order against a staff-opened session is correctly blocked outright since
-  // no token can ever match.
-  const guestToken = openedBy === null ? crypto.randomBytes(24).toString('base64url') : null;
-
   const session = await TableSession.create(
-    { tableId: table.id, status: 'active', openedAt: new Date(), openedBy, guestToken },
+    { tableId: table.id, status: 'active', openedAt: new Date(), openedBy, groupCode },
     { transaction },
   );
 

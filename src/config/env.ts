@@ -43,4 +43,13 @@ export const env = {
   passwordResetTokenTtlMinutes: Number(process.env.PASSWORD_RESET_TOKEN_TTL_MINUTES || 30),
 
   emailFrom: process.env.EMAIL_FROM || 'no-reply@dineflow.local',
+
+  // Group-ordering phone OTP (see groupOrderService.ts). No real SMS
+  // provider is configured yet - same situation as `emailFrom` above before
+  // a real email provider is wired up.
+  otp: {
+    ttlMinutes: Number(process.env.OTP_TTL_MINUTES || 5),
+    resendCooldownSeconds: Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 30),
+    maxAttempts: Number(process.env.OTP_MAX_ATTEMPTS || 5),
+  },
 };

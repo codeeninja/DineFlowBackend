@@ -11,21 +11,22 @@ export interface TableSessionAttributes {
   closedAt: Date | null;
   openedBy: string | null;
   /**
-   * Random secret handed to the browser/device that opened this session via
-   * a customer QR scan (null for staff-opened sessions). Proves "this is the
-   * same device that originally opened this table" so a second order on an
-   * already-active table can be allowed when it's a continuation (same
-   * device, same meal) and rejected when it's a different device scanning
-   * (or photographing) the same physical QR code - see publicOrderService.ts.
+   * Short, human-typeable code (e.g. "7F2KQD") for this table's group order,
+   * set only for sessions opened via the group-ordering flow
+   * (groupOrderService.ts's `verifyCreateGroup`) - null for staff-opened
+   * sessions and reservation seatings. Unique only while `status` is
+   * `active` (enforced by the partial unique index
+   * `table_sessions_active_group_code`); free to be reused by a later,
+   * unrelated session once this one closes.
    */
-  guestToken: string | null;
+  groupCode: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
 
 type TableSessionCreationAttributes = Optional<
   TableSessionAttributes,
-  'id' | 'status' | 'openedAt' | 'closedAt' | 'openedBy' | 'guestToken'
+  'id' | 'status' | 'openedAt' | 'closedAt' | 'openedBy' | 'groupCode'
 >;
 
 export class TableSession
@@ -38,7 +39,7 @@ export class TableSession
   declare openedAt: Date;
   declare closedAt: Date | null;
   declare openedBy: string | null;
-  declare guestToken: string | null;
+  declare groupCode: string | null;
   declare readonly createdAt: Date;
   declare readonly updatedAt: Date;
 }
@@ -77,11 +78,10 @@ export function initTableSessionModel(sequelize: Sequelize): typeof TableSession
         allowNull: true,
         field: 'opened_by',
       },
-      guestToken: {
-        type: DataTypes.STRING(64),
+      groupCode: {
+        type: DataTypes.STRING(6),
         allowNull: true,
-        unique: true,
-        field: 'guest_token',
+        field: 'group_code',
       },
     },
     {

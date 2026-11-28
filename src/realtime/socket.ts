@@ -2,8 +2,8 @@ import type { Server as HttpServer } from 'http';
 import { Server, Socket } from 'socket.io';
 import { env } from '../config/env';
 import { verifyAccessToken } from '../utils/jwt';
-import { RestaurantUser } from '../models';
-import { setIo, restaurantRoom, orderRoom } from './io';
+import { RestaurantUser, TableSessionParticipant } from '../models';
+import { setIo, restaurantRoom, orderRoom, tableSessionRoom } from './io';
 
 interface SocketData {
   restaurantId?: string;
@@ -92,6 +92,25 @@ export function initSocket(httpServer: HttpServer): Server {
     socket.on('order:subscribe', (payload: { orderId?: string }) => {
       if (payload?.orderId && typeof payload.orderId === 'string') {
         socket.join(orderRoom(payload.orderId));
+      }
+    });
+
+    // Public, unauthenticated subscription to a table session's shared
+    // group-order room - used by the customer-facing group-ordering flow so
+    // every participant's device sees new orders/participants added live.
+    // `tableSessionId` is only ever used as a LOOKUP KEY: the server
+    // verifies a real, phone-verified TableSessionParticipant row exists for
+    // (tableSessionId, participantToken) before joining the room - exactly
+    // the same "claimed id is never trusted by itself" discipline the staff
+    // connection above uses for restaurantId.
+    socket.on('session:subscribe', async (payload: { tableSessionId?: string; participantToken?: string }) => {
+      const { tableSessionId, participantToken } = payload ?? {};
+      if (!tableSessionId || !participantToken) return;
+      const participant = await TableSessionParticipant.findOne({
+        where: { tableSessionId, participantToken },
+      });
+      if (participant && participant.phoneVerifiedAt) {
+        socket.join(tableSessionRoom(tableSessionId));
       }
     });
   });

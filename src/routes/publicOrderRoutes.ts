@@ -1,7 +1,16 @@
 import { Router } from 'express';
 import * as publicOrderController from '../controllers/publicOrderController';
-import { validateBody, validateParams } from '../middleware/validate';
-import { createPublicOrderSchema, qrTokenParamSchema } from '../validation/orderSchemas';
+import * as groupOrderController from '../controllers/groupOrderController';
+import { validateBody, validateParams, validateQuery } from '../middleware/validate';
+import { otpRateLimiter } from '../middleware/rateLimiters';
+import {
+  createPublicOrderSchema,
+  qrTokenParamSchema,
+  tableInfoQuerySchema,
+  createGroupSchema,
+  joinGroupSchema,
+  verifyOtpSchema,
+} from '../validation/orderSchemas';
 import { z } from 'zod';
 
 const router = Router();
@@ -12,7 +21,58 @@ const router = Router();
 // the qrToken (table lookup) or by the order's own (unguessable) id, never
 // by anything the client claims.
 
-router.get('/tables/:qrToken', validateParams(qrTokenParamSchema), publicOrderController.getTableInfo);
+router.get(
+  '/tables/:qrToken',
+  validateParams(qrTokenParamSchema),
+  validateQuery(tableInfoQuerySchema),
+  publicOrderController.getTableInfo,
+);
+
+// OTP-verified "Invite & Create Group" / "Join a Group Order" flow - see
+// server/src/services/groupOrderService.ts. `otpRateLimiter` is a per-IP
+// backstop; the per-phone-per-table resend cooldown and per-request attempt
+// cap are enforced inside groupOrderService itself.
+router.post(
+  '/tables/:qrToken/group/create',
+  otpRateLimiter,
+  validateParams(qrTokenParamSchema),
+  validateBody(createGroupSchema),
+  groupOrderController.startCreateGroup,
+);
+
+router.post(
+  '/tables/:qrToken/group/verify',
+  otpRateLimiter,
+  validateParams(qrTokenParamSchema),
+  validateBody(verifyOtpSchema),
+  groupOrderController.verifyCreateGroup,
+);
+
+router.post(
+  '/tables/:qrToken/group/join',
+  otpRateLimiter,
+  validateParams(qrTokenParamSchema),
+  validateBody(joinGroupSchema),
+  groupOrderController.startJoinGroup,
+);
+
+router.post(
+  '/tables/:qrToken/group/verify-join',
+  otpRateLimiter,
+  validateParams(qrTokenParamSchema),
+  validateBody(verifyOtpSchema),
+  groupOrderController.verifyJoinGroup,
+);
+
+// Participant NAMES only (never phone numbers), gated behind the
+// requester's own valid participantToken - the "X people at this table"
+// live group view. See groupOrderService.ts's `getParticipantRoster`.
+router.get(
+  '/tables/:qrToken/group/participants',
+  validateParams(qrTokenParamSchema),
+  validateQuery(z.object({ participantToken: z.string().trim().min(10).max(64) })),
+  groupOrderController.getParticipants,
+);
 
 router.post(
   '/tables/:qrToken/orders',

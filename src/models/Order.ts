@@ -37,6 +37,16 @@ export interface OrderAttributes {
   idempotencyKey: string | null;
   createdByUserId: string | null;
   cancelReason: string | null;
+  /**
+   * Which group-ordering participant placed this order (null for takeaway
+   * orders or any order with no group-ordering participant involved) - see
+   * TableSessionParticipant.ts / groupOrderService.ts. `participantName` is
+   * a snapshot (consistent with this model's other *Snapshot-style fields
+   * elsewhere) so the bill still reads correctly even if the participant
+   * row is later removed.
+   */
+  participantId: string | null;
+  participantName: string | null;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -59,6 +69,8 @@ type OrderCreationAttributes = Optional<
   | 'idempotencyKey'
   | 'createdByUserId'
   | 'cancelReason'
+  | 'participantId'
+  | 'participantName'
 >;
 
 export class Order extends Model<OrderAttributes, OrderCreationAttributes> implements OrderAttributes {
@@ -81,6 +93,8 @@ export class Order extends Model<OrderAttributes, OrderCreationAttributes> imple
   declare idempotencyKey: string | null;
   declare createdByUserId: string | null;
   declare cancelReason: string | null;
+  declare participantId: string | null;
+  declare participantName: string | null;
   declare readonly createdAt: Date;
   declare readonly updatedAt: Date;
 }
@@ -197,6 +211,16 @@ export function initOrderModel(sequelize: Sequelize): typeof Order {
         type: DataTypes.TEXT,
         allowNull: true,
         field: 'cancel_reason',
+      },
+      participantId: {
+        type: DataTypes.UUID,
+        allowNull: true,
+        field: 'participant_id',
+      },
+      participantName: {
+        type: DataTypes.STRING(150),
+        allowNull: true,
+        field: 'participant_name',
       },
     },
     {

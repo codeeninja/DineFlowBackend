@@ -40,21 +40,64 @@ export const createOrderSchema = z
 export type CreateOrderInput = z.infer<typeof createOrderSchema>;
 
 // Public, unauthenticated QR order creation (POST /api/public/tables/:qrToken/orders).
-// restaurantId/tableId/orderType are never accepted from the client - they
-// are entirely derived server-side from the qrToken (see orderService.ts's
-// `createPublicOrder`).
+// restaurantId/tableId/orderType/customerName/customerPhone are never
+// accepted from the client here - they are entirely derived server-side
+// from the qrToken and the already OTP-verified group-order participant
+// identified by `participantToken` (see publicOrderService.ts's
+// `createPublicOrder` and groupOrderService.ts). This REPLACES the old
+// single per-session `guestToken` - every participant proves their OWN
+// identity, so a second legitimate person at the same table can order from
+// their own device.
 export const createPublicOrderSchema = z.object({
-  customerName: z.string().trim().max(150).optional().nullable(),
-  customerPhone: z.string().trim().max(20).optional().nullable(),
   items: z.array(orderItemInputSchema).min(1, 'At least one item is required'),
   idempotencyKey: z.string().trim().min(1).max(100).optional(),
-  // Proves this request comes from the same device that opened this table's
-  // current session (see publicOrderService.ts's ensureActiveSessionForTable)
-  // - required to add to an already-active table, not needed when the table
-  // is free and a new session is about to be opened.
-  guestToken: z.string().trim().max(64).optional(),
+  participantToken: z.string().trim().min(10, 'A valid participantToken is required').max(64),
 });
 export type CreatePublicOrderInput = z.infer<typeof createPublicOrderSchema>;
+
+// ---------------------------------------------------------------------------
+// Group ordering (OTP-verified "Invite & Create Group" / "Join a Group
+// Order" flow) - see server/src/services/groupOrderService.ts.
+// ---------------------------------------------------------------------------
+
+const groupNameSchema = z.string().trim().min(1, 'Name is required').max(150);
+const groupPhoneSchema = z
+  .string()
+  .trim()
+  .min(6, 'A valid phone number is required')
+  .max(20, 'A valid phone number is required');
+
+export const createGroupSchema = z.object({
+  name: groupNameSchema,
+  phone: groupPhoneSchema,
+});
+export type CreateGroupInput = z.infer<typeof createGroupSchema>;
+
+export const joinGroupSchema = z.object({
+  name: groupNameSchema,
+  phone: groupPhoneSchema,
+  // Only needed for a "join a group order" entry point reached WITHOUT
+  // re-scanning this table's own QR code (e.g. a shared link/code) - a join
+  // started from the physical qrToken scan already proves table presence,
+  // so the client doesn't need to ask for it in that case.
+  groupCode: z.string().trim().length(6).optional(),
+});
+export type JoinGroupInput = z.infer<typeof joinGroupSchema>;
+
+export const verifyOtpSchema = z.object({
+  otpRequestId: z.string().uuid('A valid otpRequestId is required'),
+  code: z.string().trim().length(6, 'Enter the 6-digit code'),
+});
+export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
+
+export const tableInfoQuerySchema = z.object({
+  // If this device already holds a participantToken for this table's
+  // CURRENT session, the landing page can skip straight past
+  // create/join-group UI into ordering - see publicOrderService.ts's
+  // `getPublicTableInfo`.
+  participantToken: z.string().trim().min(10).max(64).optional(),
+});
+export type TableInfoQuery = z.infer<typeof tableInfoQuerySchema>;
 
 export const updateOrderStatusSchema = z
   .object({

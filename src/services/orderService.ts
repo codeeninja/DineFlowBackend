@@ -15,6 +15,7 @@ import type { ItemKitchenStatus } from '../models/OrderItem';
 import { ApiError } from '../utils/ApiError';
 import { findOrCreateCustomer } from './customerService';
 import { emitOrderCreated, emitOrderStatusChanged, emitOrderItemStatusChanged } from '../realtime/orderEvents';
+import { emitSessionOrderAdded } from '../realtime/sessionEvents';
 import type { OrderItemInput } from '../validation/orderSchemas';
 import { deductStockForOrderItem } from './stockService';
 
@@ -239,6 +240,8 @@ function serializeOrder(order: Order) {
     idempotencyKey: order.idempotencyKey,
     createdByUserId: order.createdByUserId,
     cancelReason: order.cancelReason,
+    participantId: order.participantId,
+    participantName: order.participantName,
     items: items.map(serializeOrderItem),
     createdAt: order.createdAt,
     updatedAt: order.updatedAt,
@@ -294,6 +297,9 @@ export interface CreateOrderParams {
   items: OrderItemInput[];
   idempotencyKey?: string;
   createdByUserId: string | null;
+  /** Which group-ordering participant placed this order (see groupOrderService.ts) - null for takeaway or staff-placed orders with no participant involved. */
+  participantId?: string | null;
+  participantName?: string | null;
 }
 
 export async function createOrder(restaurantId: string, params: CreateOrderParams) {
@@ -367,6 +373,8 @@ export async function createOrder(restaurantId: string, params: CreateOrderParam
             idempotencyKey: params.idempotencyKey ?? null,
             createdByUserId: params.createdByUserId,
             cancelReason: null,
+            participantId: params.participantId ?? null,
+            participantName: params.participantName ?? null,
           },
           { transaction },
         );
@@ -424,6 +432,12 @@ export async function createOrder(restaurantId: string, params: CreateOrderParam
   const full = await getOrder(restaurantId, orderId);
   if (wasCreated) {
     emitOrderCreated(restaurantId, full);
+    // Lets every device at the table (every verified group-order
+    // participant, via their shared `tableSession:<id>` room) see a new
+    // order added to the shared cart/bill live - see realtime/sessionEvents.ts.
+    if (full.tableSessionId) {
+      emitSessionOrderAdded(full.tableSessionId, full);
+    }
   }
   return full;
 }

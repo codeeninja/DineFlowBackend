@@ -24,3 +24,12 @@ export function restaurantRoom(restaurantId: string): string {
 export function orderRoom(orderId: string): string {
   return `order:${orderId}`;
 }
+
+/**
+ * One room per table session, joined only by that session's own verified
+ * group-ordering participants - see realtime/socket.ts and
+ * groupOrderService.ts.
+ */
+export function tableSessionRoom(tableSessionId: string): string {
+  return `tableSession:${tableSessionId}`;
+}

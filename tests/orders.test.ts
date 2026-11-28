@@ -2,8 +2,73 @@ import { randomUUID } from 'crypto';
 import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app';
+import { OtpVerification } from '../src/models';
+import { hashOpaqueToken } from '../src/utils/tokens';
 
 const app = createApp();
+
+// Unique-per-call phone numbers for the group-ordering OTP flow - distinct
+// participants (and distinct resend/attempt windows) need distinct phone
+// numbers, since OTP requests are scoped per (table, phone, purpose).
+let phoneCounter = 9000000000;
+function nextPhone(): string {
+  phoneCounter += 1;
+  return `+91${phoneCounter}`;
+}
+
+/**
+ * Simulates "receiving the OTP SMS" the same way passwordReset.test.ts
+ * simulates receiving the reset email: the raw code is one-way hashed in
+ * the DB and can't be read back, so the test mints its own known code and
+ * overwrites the stored hash directly - proving the real
+ * hash-and-compare check works, with no debug backdoor in the service.
+ */
+async function plantKnownOtpCode(otpRequestId: string, code: string): Promise<void> {
+  const row = await OtpVerification.findByPk(otpRequestId);
+  if (!row) throw new Error(`No OtpVerification row for id ${otpRequestId}`);
+  row.codeHash = hashOpaqueToken(code);
+  await row.save();
+}
+
+async function createGroupOwner(qrToken: string, name = 'Asha', phone = nextPhone()) {
+  const start = await request(app).post(`/api/public/tables/${qrToken}/group/create`).send({ name, phone });
+  expect(start.status).toBe(201);
+  const otpRequestId = start.body.otpRequestId as string;
+  const code = '111222';
+  await plantKnownOtpCode(otpRequestId, code);
+
+  const verify = await request(app)
+    .post(`/api/public/tables/${qrToken}/group/verify`)
+    .send({ otpRequestId, code });
+  expect(verify.status).toBe(200);
+  return verify.body as {
+    tableSessionId: string;
+    groupCode: string;
+    participantToken: string;
+    participant: { id: string; name: string; isGroupOwner: boolean };
+  };
+}
+
+async function joinGroup(qrToken: string, name: string, phone = nextPhone(), groupCode?: string) {
+  const start = await request(app)
+    .post(`/api/public/tables/${qrToken}/group/join`)
+    .send({ name, phone, groupCode });
+  expect(start.status).toBe(201);
+  const otpRequestId = start.body.otpRequestId as string;
+  const code = '333444';
+  await plantKnownOtpCode(otpRequestId, code);
+
+  const verify = await request(app)
+    .post(`/api/public/tables/${qrToken}/group/verify-join`)
+    .send({ otpRequestId, code });
+  expect(verify.status).toBe(200);
+  return verify.body as {
+    tableSessionId: string;
+    groupCode: string;
+    participantToken: string;
+    participant: { id: string; name: string; isGroupOwner: boolean };
+  };
+}
 
 async function login(email: string, password: string) {
   const res = await request(app).post('/api/auth/login').send({ email, password });
@@ -325,7 +390,7 @@ describe('CONCURRENCY: order number uniqueness', () => {
   });
 });
 
-describe('Public QR ordering flow', () => {
+describe('Public QR ordering flow (group-ordering + OTP verification)', () => {
   let restaurantId: string;
   let ownerToken: string;
   let tableId: string;
@@ -346,12 +411,14 @@ describe('Public QR ordering flow', () => {
     itemId = item.id;
   });
 
-  it('GET /api/public/tables/:qrToken resolves the restaurant + table, with no auth', async () => {
+  it('GET /api/public/tables/:qrToken resolves the restaurant + table, with no auth, and reports no active group yet', async () => {
     const res = await request(app).get(`/api/public/tables/${qrToken}`);
     expect(res.status).toBe(200);
     expect(res.body.restaurant.id).toBe(restaurantId);
     expect(res.body.table.id).toBe(tableId);
     expect(res.body.table.status).toBe('available');
+    expect(res.body.activeSession).toBeNull();
+    expect(res.body.yourParticipant).toBeNull();
   });
 
   it('404s for an unknown qrToken', async () => {
@@ -359,21 +426,72 @@ describe('Public QR ordering flow', () => {
     expect(res.status).toBe(404);
   });
 
-  it('places an order via qrToken (no auth), auto-opening a session, and links the order to it', async () => {
+  it('rejects the wrong OTP code, then expired code, then accepts the correct code exactly once', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    const phone = nextPhone();
+
+    const start = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/create`)
+      .send({ name: 'Rahul', phone });
+    expect(start.status).toBe(201);
+    const otpRequestId = start.body.otpRequestId as string;
+
+    // Wrong code is rejected and does NOT consume the request.
+    const wrong = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/verify`)
+      .send({ otpRequestId, code: '000000' });
+    expect(wrong.status).toBe(400);
+
+    // Expired code is rejected even if it happens to be correct.
+    const code = '555666';
+    await plantKnownOtpCode(otpRequestId, code);
+    const row = await OtpVerification.findByPk(otpRequestId);
+    row!.expiresAt = new Date(Date.now() - 1000);
+    await row!.save();
+    const expired = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/verify`)
+      .send({ otpRequestId, code });
+    expect(expired.status).toBe(400);
+
+    // Fix the expiry and the SAME correct code now succeeds...
+    row!.expiresAt = new Date(Date.now() + 5 * 60 * 1000);
+    await row!.save();
+    const correct = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/verify`)
+      .send({ otpRequestId, code });
+    expect(correct.status).toBe(200);
+    expect(correct.body.participant.isGroupOwner).toBe(true);
+    expect(correct.body.groupCode).toMatch(/^[A-Z0-9]{6}$/);
+
+    // ...but a replay of the exact same (already-consumed) request fails.
+    const replay = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/verify`)
+      .send({ otpRequestId, code });
+    expect(replay.status).toBe(400);
+  });
+
+  it('creates a group, places an order as the owner, and the bill is attributed to them', async () => {
+    const owner = await createGroupOwner(qrToken);
+    expect(owner.participant.isGroupOwner).toBe(true);
+
     const idempotencyKey = randomUUID();
-    const res = await request(app).post(`/api/public/tables/${qrToken}/orders`).send({
-      customerName: 'Walk-in Guest',
-      customerPhone: '+911234567890',
-      items: [{ menuItemId: itemId, quantity: 3 }],
-      idempotencyKey,
-    });
+    const res = await request(app)
+      .post(`/api/public/tables/${qrToken}/orders`)
+      .send({
+        items: [{ menuItemId: itemId, quantity: 3 }],
+        idempotencyKey,
+        participantToken: owner.participantToken,
+      });
 
     expect(res.status).toBe(201);
     const order = res.body.order;
     expect(order.orderType).toBe('dine_in');
     expect(order.tableId).toBe(tableId);
-    expect(order.tableSessionId).toBeTruthy();
+    expect(order.tableSessionId).toBe(owner.tableSessionId);
     expect(order.createdByUserId).toBeNull();
+    expect(order.participantId).toBe(owner.participant.id);
+    expect(order.participantName).toBe(owner.participant.name);
     expect(order.subtotal).toBe(150); // 50 * 3
     expect(order.taxAmount).toBe(15); // 10%
     expect(order.totalAmount).toBe(165);
@@ -396,15 +514,15 @@ describe('Public QR ordering flow', () => {
   });
 
   it('public order-status lookup returns the order scoped only by its own id', async () => {
-    // Fresh table of its own - the shared describe-level `qrToken` already has
-    // an active session from the previous test, which now requires that
-    // session's guestToken to add to (see the dedicated guestToken tests
-    // below); this test only cares about the status-lookup endpoint.
+    // Fresh table of its own, since the shared describe-level `qrToken`
+    // already has an active group order from the previous test.
     const floor = await createFloor(ownerToken, restaurantId);
     const freshTable = await createTable(ownerToken, restaurantId, floor.id);
-    const createRes = await request(app).post(`/api/public/tables/${freshTable.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-    });
+    const groupOwner = await createGroupOwner(freshTable.qrToken);
+
+    const createRes = await request(app)
+      .post(`/api/public/tables/${freshTable.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: groupOwner.participantToken });
     expect(createRes.status).toBe(201);
     const orderId = createRes.body.order.id;
 
@@ -417,7 +535,7 @@ describe('Public QR ordering flow', () => {
     expect(unknown.status).toBe(404);
   });
 
-  it('rejects placing an order against an out_of_service table', async () => {
+  it('rejects starting (or joining) a group on an out_of_service table', async () => {
     const floor = await createFloor(ownerToken, restaurantId);
     const table = await createTable(ownerToken, restaurantId, floor.id);
     await request(app)
@@ -425,50 +543,162 @@ describe('Public QR ordering flow', () => {
       .set('Authorization', `Bearer ${ownerToken}`)
       .send({ status: 'out_of_service' });
 
-    const res = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-    });
+    const res = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/create`)
+      .send({ name: 'Priya', phone: nextPhone() });
     expect(res.status).toBe(409);
   });
 
-  it('a second public order from the same table+device reuses the already-open session rather than erroring', async () => {
+  it('"table\'s occupied": a second "create group" attempt is rejected server-side once a group exists, with a join path offered instead', async () => {
     const floor = await createFloor(ownerToken, restaurantId);
     const table = await createTable(ownerToken, restaurantId, floor.id);
+    await createGroupOwner(table.qrToken);
 
-    const first = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-    });
-    expect(first.status).toBe(201);
-    expect(first.body.guestToken).toBeTruthy();
+    const secondCreate = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/create`)
+      .send({ name: 'Someone Else', phone: nextPhone() });
+    expect(secondCreate.status).toBe(409);
 
-    // Same device continuing to order - presents the guestToken it was handed.
-    const second = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-      guestToken: first.body.guestToken,
-    });
-    expect(second.status).toBe(201);
-    expect(second.body.order.tableSessionId).toBe(first.body.order.tableSessionId);
+    // GET now reports the table as occupied by a group, non-PII only.
+    const info = await request(app).get(`/api/public/tables/${table.qrToken}`);
+    expect(info.body.activeSession.participantCount).toBe(1);
+
+    // The join path works instead.
+    const joiner = await joinGroup(table.qrToken, 'Second Person');
+    expect(joiner.participant.isGroupOwner).toBe(false);
   });
 
-  it('a DIFFERENT device (no/wrong guestToken) cannot order onto a table someone else already has active', async () => {
+  it('joining an existing group requires an active session to exist (cannot "join" a free table)', async () => {
     const floor = await createFloor(ownerToken, restaurantId);
     const table = await createTable(ownerToken, restaurantId, floor.id);
 
-    const first = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-    });
-    expect(first.status).toBe(201);
+    const res = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/group/join`)
+      .send({ name: 'Nobody', phone: nextPhone() });
+    expect(res.status).toBe(409);
+  });
 
-    const noToken = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-    });
-    expect(noToken.status).toBe(409);
+  it('TWO legitimate participants at the SAME table can both place orders, each attributed to their own name', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
 
-    const wrongToken = await request(app).post(`/api/public/tables/${table.qrToken}/orders`).send({
-      items: [{ menuItemId: itemId, quantity: 1 }],
-      guestToken: 'not-the-real-token',
+    const owner = await createGroupOwner(table.qrToken, 'Owner Person');
+    const joiner = await joinGroup(table.qrToken, 'Joiner Person');
+    expect(joiner.tableSessionId).toBe(owner.tableSessionId);
+    expect(joiner.groupCode).toBe(owner.groupCode);
+
+    const ownerOrder = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: owner.participantToken });
+    expect(ownerOrder.status).toBe(201);
+    expect(ownerOrder.body.order.participantName).toBe('Owner Person');
+
+    const joinerOrder = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 2 }], participantToken: joiner.participantToken });
+    expect(joinerOrder.status).toBe(201);
+    expect(joinerOrder.body.order.participantName).toBe('Joiner Person');
+
+    // Both orders share the same table session (the shared group bill).
+    expect(joinerOrder.body.order.tableSessionId).toBe(ownerOrder.body.order.tableSessionId);
+  });
+
+  it('the participant roster shows names (not phone numbers) only to verified participants of the same group', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    const owner = await createGroupOwner(table.qrToken, 'Roster Owner');
+    const joiner = await joinGroup(table.qrToken, 'Roster Joiner');
+
+    const roster = await request(app)
+      .get(`/api/public/tables/${table.qrToken}/group/participants`)
+      .query({ participantToken: owner.participantToken });
+    expect(roster.status).toBe(200);
+    const names = roster.body.participants.map((p: { name: string }) => p.name).sort();
+    expect(names).toEqual(['Roster Joiner', 'Roster Owner']);
+    expect(JSON.stringify(roster.body)).not.toContain('phone');
+
+    const unauthorized = await request(app)
+      .get(`/api/public/tables/${table.qrToken}/group/participants`)
+      .query({ participantToken: 'not-a-real-token-1234567' });
+    expect(unauthorized.status).toBe(401);
+
+    expect(joiner.participant.name).toBe('Roster Joiner');
+  });
+
+  it('a THIRD device with no/invalid participantToken cannot place an order onto this table', async () => {
+    const floor = await createFloor(ownerToken, restaurantId);
+    const table = await createTable(ownerToken, restaurantId, floor.id);
+    await createGroupOwner(table.qrToken);
+
+    const noToken = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }] });
+    expect(noToken.status).toBe(400); // participantToken is required by the schema
+
+    const wrongToken = await request(app)
+      .post(`/api/public/tables/${table.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: 'not-a-real-participant-token' });
+    expect(wrongToken.status).toBe(401);
+  });
+
+  it("a participantToken valid for a DIFFERENT table's session cannot be reused on this table", async () => {
+    const floorOne = await createFloor(ownerToken, restaurantId);
+    const tableOne = await createTable(ownerToken, restaurantId, floorOne.id);
+    const floorTwo = await createFloor(ownerToken, restaurantId);
+    const tableTwo = await createTable(ownerToken, restaurantId, floorTwo.id);
+
+    const ownerOne = await createGroupOwner(tableOne.qrToken);
+    await createGroupOwner(tableTwo.qrToken);
+
+    const res = await request(app)
+      .post(`/api/public/tables/${tableTwo.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemId, quantity: 1 }], participantToken: ownerOne.participantToken });
+    expect(res.status).toBe(401);
+  });
+
+  describe('CONCURRENCY: group creation', () => {
+    it('two near-simultaneous "create group" verifications on the same free table - exactly one becomes the group owner', async () => {
+      const floor = await createFloor(ownerToken, restaurantId);
+      const table = await createTable(ownerToken, restaurantId, floor.id);
+
+      const phoneA = nextPhone();
+      const phoneB = nextPhone();
+      const startA = await request(app)
+        .post(`/api/public/tables/${table.qrToken}/group/create`)
+        .send({ name: 'Racer A', phone: phoneA });
+      expect(startA.status).toBe(201);
+      const startB = await request(app)
+        .post(`/api/public/tables/${table.qrToken}/group/create`)
+        .send({ name: 'Racer B', phone: phoneB });
+      expect(startB.status).toBe(201);
+
+      const codeA = '101010';
+      const codeB = '202020';
+      await plantKnownOtpCode(startA.body.otpRequestId, codeA);
+      await plantKnownOtpCode(startB.body.otpRequestId, codeB);
+
+      const [resA, resB] = await Promise.all([
+        request(app)
+          .post(`/api/public/tables/${table.qrToken}/group/verify`)
+          .send({ otpRequestId: startA.body.otpRequestId, code: codeA }),
+        request(app)
+          .post(`/api/public/tables/${table.qrToken}/group/verify`)
+          .send({ otpRequestId: startB.body.otpRequestId, code: codeB }),
+      ]);
+
+      const statuses = [resA.status, resB.status].sort();
+      expect(statuses).toEqual([200, 409]);
+
+      const winner = resA.status === 200 ? resA : resB;
+      expect(winner.body.participant.isGroupOwner).toBe(true);
+
+      // Exactly one active session/owner was created on this table.
+      const tableRes = await request(app)
+        .get(`/api/restaurants/${restaurantId}/tables/${table.id}`)
+        .set('Authorization', `Bearer ${ownerToken}`);
+      const activeSessions = tableRes.body.table.sessions.filter((s: { status: string }) => s.status === 'active');
+      expect(activeSessions).toHaveLength(1);
     });
-    expect(wrongToken.status).toBe(409);
   });
 });
 
@@ -675,10 +905,34 @@ describe('Tenant isolation for orders', () => {
     const categoryA = await createCategory(a.token, a.restaurantId);
     const itemA = await createMenuItem(a.token, a.restaurantId, categoryA.id);
 
-    const res = await request(app).post(`/api/public/tables/${tableA.qrToken}/orders`).send({
-      items: [{ menuItemId: itemA.id, quantity: 1 }],
-    });
+    const groupOwner = await createGroupOwner(tableA.qrToken);
+    const res = await request(app)
+      .post(`/api/public/tables/${tableA.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemA.id, quantity: 1 }], participantToken: groupOwner.participantToken });
     expect(res.status).toBe(201);
     expect(res.body.order.restaurantId).toBe(a.restaurantId);
+  });
+
+  it("restaurant B's table OTP/group endpoints are scoped entirely to B's own table - A's qrToken can't affect B", async () => {
+    const a = await registerRestaurant('OrdersTenantQrTableA');
+    const b = await registerRestaurant('OrdersTenantQrTableB');
+    const floorA = await createFloor(a.token, a.restaurantId);
+    const tableA = await createTable(a.token, a.restaurantId, floorA.id);
+    const floorB = await createFloor(b.token, b.restaurantId);
+    const tableB = await createTable(b.token, b.restaurantId, floorB.id);
+
+    const ownerA = await createGroupOwner(tableA.qrToken);
+
+    // B's table is completely unaffected - still free, no active session.
+    const infoB = await request(app).get(`/api/public/tables/${tableB.qrToken}`);
+    expect(infoB.body.activeSession).toBeNull();
+
+    // A's participantToken is meaningless against B's (nonexistent) session.
+    const categoryB = await createCategory(b.token, b.restaurantId);
+    const itemB = await createMenuItem(b.token, b.restaurantId, categoryB.id);
+    const res = await request(app)
+      .post(`/api/public/tables/${tableB.qrToken}/orders`)
+      .send({ items: [{ menuItemId: itemB.id, quantity: 1 }], participantToken: ownerA.participantToken });
+    expect(res.status).toBe(409); // B's table has no active session at all yet
   });
 });
