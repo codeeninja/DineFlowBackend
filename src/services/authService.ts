@@ -37,21 +37,28 @@ export interface AuthResult {
   user: ReturnType<User['toSafeJSON']>;
 }
 
-// Issues a brand-new session (new refresh-token row) without touching any of
-// this user's other active sessions - this is what lets the same account be
-// logged in from more than one tab/device at once. See RefreshToken.ts.
-async function issueTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
-  const accessToken = signAccessToken({ sub: user.id, isSuperAdmin: user.isSuperAdmin });
-
-  const { token: refreshToken, hash } = generateOpaqueToken();
-  const expiresAt = new Date(Date.now() + parseDurationMs(env.jwt.refreshExpiresIn));
-
-  await RefreshToken.create({ userId: user.id, tokenHash: hash, expiresAt });
-
-  return { accessToken, refreshToken };
+export interface CreateRestaurantAndOwnerInput {
+  restaurantName: string;
+  ownerName: string;
+  email: string;
+  password: string;
+  phone?: string;
 }
 
-export async function registerRestaurantAndOwner(input: RegisterInput): Promise<AuthResult> {
+/**
+ * The transactional core shared by the public self-service registration flow
+ * (`registerRestaurantAndOwner` below, called from `POST /api/auth/register`)
+ * and the super-admin-triggered provisioning flow
+ * (`restaurantService.provisionRestaurant`, called from
+ * `POST /api/platform/restaurants`): create a Restaurant, its Main Branch,
+ * its first Owner User, and the RestaurantUser row linking them, all in one
+ * transaction. Does NOT issue any session tokens - callers decide whether the
+ * new owner should be logged in immediately (self-service) or not
+ * (super-admin provisioning on someone else's behalf).
+ */
+export async function createRestaurantAndOwner(
+  input: CreateRestaurantAndOwnerInput,
+): Promise<{ user: User; restaurant: Restaurant }> {
   const email = input.email.trim().toLowerCase();
 
   const existingUser = await User.findOne({ where: { email } });
@@ -67,7 +74,7 @@ export async function registerRestaurantAndOwner(input: RegisterInput): Promise<
   const passwordHash = await hashPassword(input.password);
   const slug = await generateUniqueSlug(input.restaurantName);
 
-  const { user, restaurant } = await sequelize.transaction(async (transaction) => {
+  return sequelize.transaction(async (transaction) => {
     const restaurant = await Restaurant.create(
       { name: input.restaurantName, slug, email, phone: input.phone ?? null },
       { transaction },
@@ -90,6 +97,24 @@ export async function registerRestaurantAndOwner(input: RegisterInput): Promise<
 
     return { user, restaurant };
   });
+}
+
+// Issues a brand-new session (new refresh-token row) without touching any of
+// this user's other active sessions - this is what lets the same account be
+// logged in from more than one tab/device at once. See RefreshToken.ts.
+async function issueTokens(user: User): Promise<{ accessToken: string; refreshToken: string }> {
+  const accessToken = signAccessToken({ sub: user.id, isSuperAdmin: user.isSuperAdmin });
+
+  const { token: refreshToken, hash } = generateOpaqueToken();
+  const expiresAt = new Date(Date.now() + parseDurationMs(env.jwt.refreshExpiresIn));
+
+  await RefreshToken.create({ userId: user.id, tokenHash: hash, expiresAt });
+
+  return { accessToken, refreshToken };
+}
+
+export async function registerRestaurantAndOwner(input: RegisterInput): Promise<AuthResult> {
+  const { user } = await createRestaurantAndOwner(input);
 
   const tokens = await issueTokens(user);
 
