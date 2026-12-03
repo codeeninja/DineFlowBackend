@@ -18,6 +18,7 @@ import purchaseOrderRoutes from './purchaseOrderRoutes';
 import expenseRoutes from './expenseRoutes';
 import customerRoutes from './customerRoutes';
 import reportRoutes from './reportRoutes';
+import settingsRoutes from './settingsRoutes';
 
 const router = Router();
 
@@ -52,6 +53,10 @@ router.use('/restaurants', customerRoutes);
 // Reports & Analytics module - own sub-paths (/:id/reports/...), read-only,
 // no conflict with the other routers mounted at '/restaurants' above.
 router.use('/restaurants', reportRoutes);
+// Settings module - own sub-paths (/:id/settings/profile,
+// /:id/settings/payment-methods[/:paymentMethodId], /:id/branches[/:branchId]),
+// no conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', settingsRoutes);
 router.use('/platform', platformRoutes);
 router.use('/public', publicMenuRoutes);
 // Mounted alongside publicMenuRoutes at the same '/public' prefix - own

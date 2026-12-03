@@ -5,6 +5,7 @@ import { initRolePermissionModel, RolePermission } from './RolePermission';
 import { initUserModel, User } from './User';
 import { initRestaurantModel, Restaurant } from './Restaurant';
 import { initRestaurantBranchModel, RestaurantBranch } from './RestaurantBranch';
+import { initRestaurantPaymentMethodModel, RestaurantPaymentMethod } from './RestaurantPaymentMethod';
 import { initRestaurantUserModel, RestaurantUser } from './RestaurantUser';
 import { initCategoryModel, Category } from './Category';
 import { initMenuItemModel, MenuItem } from './MenuItem';
@@ -40,6 +41,7 @@ initRolePermissionModel(sequelize);
 initUserModel(sequelize);
 initRestaurantModel(sequelize);
 initRestaurantBranchModel(sequelize);
+initRestaurantPaymentMethodModel(sequelize);
 initRestaurantUserModel(sequelize);
 initCategoryModel(sequelize);
 initMenuItemModel(sequelize);
@@ -86,6 +88,11 @@ Permission.belongsToMany(Role, {
 // Restaurant -> Branches
 Restaurant.hasMany(RestaurantBranch, { foreignKey: 'restaurantId', as: 'branches' });
 RestaurantBranch.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Restaurant -> Payment methods (Settings module - which payment methods
+// this restaurant accepts; see server/src/services/settingsService.ts).
+Restaurant.hasMany(RestaurantPaymentMethod, { foreignKey: 'restaurantId', as: 'paymentMethods' });
+RestaurantPaymentMethod.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
 
 // Restaurant <-> User via RestaurantUser
 Restaurant.hasMany(RestaurantUser, { foreignKey: 'restaurantId', as: 'restaurantUsers' });
@@ -295,6 +302,7 @@ export {
   User,
   Restaurant,
   RestaurantBranch,
+  RestaurantPaymentMethod,
   RestaurantUser,
   Category,
   MenuItem,

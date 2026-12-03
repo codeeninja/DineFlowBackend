@@ -1,6 +1,16 @@
 import { randomBytes } from 'crypto';
 import { Op } from 'sequelize';
-import { sequelize, User, Restaurant, RestaurantBranch, RestaurantUser, Role, RefreshToken } from '../models';
+import {
+  sequelize,
+  User,
+  Restaurant,
+  RestaurantBranch,
+  RestaurantPaymentMethod,
+  RestaurantUser,
+  Role,
+  RefreshToken,
+} from '../models';
+import { PAYMENT_METHODS } from '../models/Payment';
 import { ApiError } from '../utils/ApiError';
 import { hashPassword, verifyPassword } from '../utils/password';
 import { signAccessToken } from '../utils/jwt';
@@ -82,6 +92,22 @@ export async function createRestaurantAndOwner(
 
     await RestaurantBranch.create(
       { restaurantId: restaurant.id, name: 'Main Branch', address: null, isMain: true },
+      { transaction },
+    );
+
+    // Settings module: every restaurant starts with one row per payment
+    // method (cash/card/upi/online), all enabled by default, so a brand-new
+    // restaurant's Settings > Payment methods list is never empty - see
+    // server/src/services/settingsService.ts and the backfill in
+    // server/src/migrations/20261203100002-create-restaurant-payment-methods.js
+    // (which covers restaurants that predate this).
+    await RestaurantPaymentMethod.bulkCreate(
+      PAYMENT_METHODS.map((method, index) => ({
+        restaurantId: restaurant.id,
+        method,
+        isEnabled: true,
+        displayOrder: index,
+      })),
       { transaction },
     );
 
