@@ -28,6 +28,10 @@ export const env = {
     name: required('DB_NAME'),
     user: required('DB_USER'),
     password: required('DB_PASSWORD'),
+    // Render (and most managed Postgres hosts) require SSL, with a
+    // self-signed chain that needs rejectUnauthorized:false - mirrors
+    // config/config.js's sequelize-cli production block.
+    ssl: process.env.DB_SSL === 'true',
   },
 
   jwt: {
@@ -59,5 +63,13 @@ export const env = {
   tableSessionAutoClose: {
     maxHours: Number(process.env.TABLE_SESSION_AUTO_CLOSE_HOURS || 3.5),
     checkIntervalMinutes: Number(process.env.TABLE_SESSION_AUTO_CLOSE_CHECK_MINUTES || 5),
+  },
+
+  // Groq AI integration (menu description drafting, upsell suggestions,
+  // voice-order parsing - see services/aiService.ts). Deliberately NOT
+  // `required()`: an unconfigured key must degrade every AI feature to a
+  // safe no-op rather than crash the whole server at startup.
+  groq: {
+    apiKey: process.env.GROQ_API_KEY || '',
   },
 };

@@ -9,4 +9,5 @@ export const sequelize = new Sequelize(env.db.name, env.db.user, env.db.password
   define: {
     underscored: true,
   },
+  dialectOptions: env.db.ssl ? { ssl: { require: true, rejectUnauthorized: false } } : undefined,
 });
