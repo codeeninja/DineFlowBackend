@@ -1,7 +1,19 @@
-import { RestaurantUser, User, Role, Restaurant } from '../models';
+import { sequelize, RestaurantUser, User, Role, Restaurant } from '../models';
 import { ApiError } from '../utils/ApiError';
+import { hashPassword } from '../utils/password';
 import { createRestaurantAndOwner } from './authService';
 import type { CreateRestaurantInput } from '../validation/platformSchemas';
+import type { CreateStaffInput, UpdateStaffInput } from '../validation/staffSchemas';
+
+function toStaffMemberShape(membership: RestaurantUser, user: User, role: Role) {
+  return {
+    restaurantUserId: membership.id,
+    isActive: membership.isActive,
+    user: { id: user.id, name: user.name, email: user.email },
+    role: { id: role.id, name: role.name },
+    createdAt: membership.createdAt,
+  };
+}
 
 export async function listStaff(restaurantId: string) {
   const memberships = await RestaurantUser.findAll({
@@ -13,17 +25,113 @@ export async function listStaff(restaurantId: string) {
     order: [['createdAt', 'ASC']],
   });
 
-  return memberships.map((m) => {
-    const user = m.get('user') as User;
-    const role = m.get('role') as Role;
-    return {
-      restaurantUserId: m.id,
-      isActive: m.isActive,
-      user: { id: user.id, name: user.name, email: user.email },
-      role: { id: role.id, name: role.name },
-      createdAt: m.createdAt,
-    };
+  return memberships.map((m) => toStaffMemberShape(m, m.get('user') as User, m.get('role') as Role));
+}
+
+/**
+ * Adds a brand-new staff member to this restaurant: creates a User + the
+ * linking RestaurantUser row in one transaction, the same "create a user with
+ * a role" shape as `authService.createRestaurantAndOwner` (which this does
+ * NOT call, since that function also creates a Restaurant + Main Branch -
+ * here the restaurant already exists). `roleName` is restricted by
+ * `validation/staffSchemas.ts` to non-owner, non-customer roles, so a second
+ * owner can never be minted through this path.
+ *
+ * Duplicate email handling: `users.email` is unique platform-wide (see
+ * User.ts), and this codebase has no notion of one User belonging to more
+ * than one Restaurant - RestaurantUser itself is uniquely indexed on
+ * (restaurant_id, user_id), not keyed to allow a user to be re-attached
+ * elsewhere, and no flow anywhere lets an existing account "join" a second
+ * restaurant. So a pre-existing email - whether it belongs to this
+ * restaurant or a completely different one - is rejected outright with a 409,
+ * exactly like `authService.createRestaurantAndOwner`'s self-service/platform
+ * registration conflict. Supporting multi-restaurant accounts would be a
+ * genuine schema change, out of scope for this pass.
+ */
+export async function addStaffMember(restaurantId: string, input: CreateStaffInput) {
+  const email = input.email.trim().toLowerCase();
+
+  const restaurant = await Restaurant.findByPk(restaurantId);
+  if (!restaurant) {
+    throw ApiError.notFound('Restaurant not found');
+  }
+
+  const existingUser = await User.findOne({ where: { email } });
+  if (existingUser) {
+    throw ApiError.conflict('An account with this email already exists');
+  }
+
+  const role = await Role.findOne({ where: { name: input.roleName } });
+  if (!role) {
+    throw ApiError.internal(`Role "${input.roleName}" is not seeded. Run the database seeders.`);
+  }
+
+  const passwordHash = await hashPassword(input.password);
+
+  const { user, membership } = await sequelize.transaction(async (transaction) => {
+    const user = await User.create(
+      { name: input.name, email, passwordHash, isActive: true, isSuperAdmin: false },
+      { transaction },
+    );
+
+    const membership = await RestaurantUser.create(
+      { restaurantId, userId: user.id, roleId: role.id, isActive: true },
+      { transaction },
+    );
+
+    return { user, membership };
   });
+
+  return toStaffMemberShape(membership, user, role);
+}
+
+/**
+ * Updates a staff member's role and/or active status. The owner can never be
+ * deactivated or have their role changed through this endpoint (403) -
+ * ownership transfer/demotion is out of scope for this pass, and allowing it
+ * here would let a manager lock out (or demote) the one account guaranteed to
+ * have full restaurant access. Deactivating a staff member takes effect
+ * immediately: `loadRestaurantContext` only resolves a membership where
+ * `isActive: true`, so their existing access token stops working on every
+ * restaurant-scoped route on their very next request - no token revocation
+ * needed, same mechanism as the Super Admin's restaurant-deactivate feature.
+ */
+export async function updateStaffMember(restaurantId: string, userId: string, input: UpdateStaffInput) {
+  const membership = await RestaurantUser.findOne({
+    where: { restaurantId, userId },
+    include: [
+      { model: User, as: 'user' },
+      { model: Role, as: 'role' },
+    ],
+  });
+
+  if (!membership) {
+    throw ApiError.notFound('Staff member not found');
+  }
+
+  const currentRole = membership.get('role') as Role;
+  if (currentRole.name === 'owner') {
+    throw ApiError.forbidden('The restaurant owner cannot be deactivated or have their role changed here');
+  }
+
+  let role = currentRole;
+  if (input.roleName && input.roleName !== currentRole.name) {
+    const nextRole = await Role.findOne({ where: { name: input.roleName } });
+    if (!nextRole) {
+      throw ApiError.internal(`Role "${input.roleName}" is not seeded. Run the database seeders.`);
+    }
+    membership.roleId = nextRole.id;
+    role = nextRole;
+  }
+
+  if (input.isActive !== undefined) {
+    membership.isActive = input.isActive;
+  }
+
+  await membership.save();
+
+  const user = membership.get('user') as User;
+  return toStaffMemberShape(membership, user, role);
 }
 
 export async function listAllRestaurants() {
