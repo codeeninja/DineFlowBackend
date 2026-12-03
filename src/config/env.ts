@@ -52,4 +52,12 @@ export const env = {
     resendCooldownSeconds: Number(process.env.OTP_RESEND_COOLDOWN_SECONDS || 30),
     maxAttempts: Number(process.env.OTP_MAX_ATTEMPTS || 5),
   },
+
+  // A dine-in table session left open this long is almost certainly stale
+  // (the party left and staff forgot to close it out) rather than a
+  // genuinely 3.5+ hour sitting - see services/tableSessionAutoClose.ts.
+  tableSessionAutoClose: {
+    maxHours: Number(process.env.TABLE_SESSION_AUTO_CLOSE_HOURS || 3.5),
+    checkIntervalMinutes: Number(process.env.TABLE_SESSION_AUTO_CLOSE_CHECK_MINUTES || 5),
+  },
 };

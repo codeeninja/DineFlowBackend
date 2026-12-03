@@ -3,6 +3,7 @@ import { createApp } from './app';
 import { env } from './config/env';
 import { sequelize } from './models';
 import { initSocket } from './realtime/socket';
+import { startTableSessionAutoCloseJob } from './services/tableSessionAutoClose';
 
 async function main(): Promise<void> {
   await sequelize.authenticate();
@@ -12,6 +13,7 @@ async function main(): Promise<void> {
   const app = createApp();
   const httpServer = http.createServer(app);
   initSocket(httpServer);
+  startTableSessionAutoCloseJob();
 
   httpServer.listen(env.port, () => {
     // eslint-disable-next-line no-console
