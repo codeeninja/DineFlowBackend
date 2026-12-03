@@ -1,6 +1,7 @@
 import { Op } from 'sequelize';
 import { Category, MenuItem, MenuItemAddon, MenuItemVariant } from '../models';
 import { ApiError } from '../utils/ApiError';
+import { callGroqChatCompletion } from './aiService';
 import type {
   CreateMenuItemInput,
   UpdateMenuItemInput,
@@ -9,6 +10,7 @@ import type {
   UpdateVariantInput,
   CreateAddonInput,
   UpdateAddonInput,
+  GenerateMenuDescriptionInput,
 } from '../validation/menuSchemas';
 
 function serializeVariant(variant: MenuItemVariant) {
@@ -289,4 +291,48 @@ export async function updateAddon(restaurantId: string, itemId: string, addonId:
 export async function removeAddon(restaurantId: string, itemId: string, addonId: string) {
   const addon = await findOwnedAddon(restaurantId, itemId, addonId);
   await addon.destroy();
+}
+
+// ---------------------------------------------------------------------------
+// AI-assisted description drafting (menu.manage, staff-facing). Standalone -
+// takes the raw name/category/notes typed into the form rather than an
+// existing item's id - so it works from the CREATE dialog too, before the
+// item is ever saved. "AI drafts, human approves": this ONLY returns text
+// for the staff member to review/edit in the form; nothing is saved here.
+// `restaurantId` isn't used in the prompt itself (no per-tenant tone/style
+// configured yet) but is still accepted/validated by the route, same as
+// every other menu.manage endpoint, so permission scoping stays consistent.
+// ---------------------------------------------------------------------------
+export async function generateMenuItemDescription(
+  _restaurantId: string,
+  input: GenerateMenuDescriptionInput,
+): Promise<string | null> {
+  const { name, category, notes } = input;
+
+  const prompt = [
+    'Write a concise, appetizing 1-2 sentence menu description for this restaurant dish.',
+    `Dish name: ${name}`,
+    category ? `Category: ${category}` : undefined,
+    notes ? `Ingredients/notes from staff: ${notes}` : undefined,
+    'Respond with ONLY the description text - no quotes, no preamble, no markdown, no <think> tags.',
+  ]
+    .filter(Boolean)
+    .join('\n');
+
+  const raw = await callGroqChatCompletion([
+    {
+      role: 'system',
+      content:
+        'You are a menu copywriter for a restaurant point-of-sale system. You write short, appetizing menu ' +
+        'descriptions. Respond with plain text only.',
+    },
+    { role: 'user', content: prompt },
+  ]);
+
+  if (!raw) return null;
+
+  // Defensive cleanup - some models wrap the answer in quotes despite the
+  // instruction not to.
+  const cleaned = raw.trim().replace(/^["']+|["']+$/g, '').trim();
+  return cleaned || null;
 }

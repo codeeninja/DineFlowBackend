@@ -14,7 +14,13 @@ const serverRoot = path.resolve(__dirname, '..');
 
 dotenv.config({ path: path.join(serverRoot, '.env.test') });
 
-const dataDir = path.join(serverRoot, '.test-pgdata');
+// `TEST_PGDATA_DIR` is an optional escape hatch for when multiple agents/CI
+// runs share this same checkout and collide on Windows' embedded-postgres
+// (its shared-memory segment is keyed off this exact directory path, not the
+// port - two concurrent runs pointed at the same path both fail with
+// "pre-existing shared memory block is still in use" even on different
+// ports). Unset, behavior is unchanged (`.test-pgdata`, as before).
+const dataDir = path.join(serverRoot, process.env.TEST_PGDATA_DIR || '.test-pgdata');
 const port = Number(process.env.DB_PORT);
 const user = process.env.DB_USER;
 const password = process.env.DB_PASSWORD;

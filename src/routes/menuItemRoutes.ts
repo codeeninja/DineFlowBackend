@@ -17,6 +17,7 @@ import {
   updateVariantSchema,
   createAddonSchema,
   updateAddonSchema,
+  generateMenuDescriptionSchema,
 } from '../validation/menuSchemas';
 
 const router = Router();
@@ -39,6 +40,20 @@ router.post(
   validateParams(restaurantIdParamSchema),
   validateBody(createMenuItemSchema),
   menuItemController.create,
+);
+
+// AI-assisted description draft (menu.manage). Standalone - no :itemId - so
+// it also works from the CREATE dialog, before an item exists. Declared
+// before the `:itemId` routes below purely for readability; the literal
+// "generate-description" segment never collides with them since no other
+// route is a bare POST on '/:id/menu-items/:itemId'.
+router.post(
+  '/:id/menu-items/generate-description',
+  ...authed,
+  requirePermission('menu.manage'),
+  validateParams(restaurantIdParamSchema),
+  validateBody(generateMenuDescriptionSchema),
+  menuItemController.generateDescription,
 );
 
 router.get(

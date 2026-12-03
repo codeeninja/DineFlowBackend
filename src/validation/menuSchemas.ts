@@ -26,6 +26,28 @@ export const publicMenuParamSchema = z.object({
   slugOrId: z.string().trim().min(1, 'Restaurant identifier is required'),
 });
 
+// AI upsell suggestion (see services/aiService.ts + publicMenuService.suggestAddon).
+// Only names/categories are sent - never full item objects - since the
+// server already has the full real menu to validate the AI's pick against.
+export const suggestAddonSchema = z.object({
+  cartItems: z
+    .array(
+      z.object({
+        name: z.string().trim().min(1).max(150),
+        category: z.string().trim().max(150).optional(),
+      }),
+    )
+    .min(1, 'cartItems must not be empty')
+    .max(50),
+});
+export type SuggestAddonInput = z.infer<typeof suggestAddonSchema>;
+
+// AI voice-order parsing (see services/aiService.ts + publicMenuService.parseVoiceOrder).
+export const parseVoiceOrderSchema = z.object({
+  transcript: z.string().trim().min(1, 'Transcript is required').max(2000),
+});
+export type ParseVoiceOrderInput = z.infer<typeof parseVoiceOrderSchema>;
+
 // ---------------------------------------------------------------------------
 // Categories
 // ---------------------------------------------------------------------------
@@ -87,6 +109,17 @@ export const setAvailabilitySchema = z.object({
   isAvailable: z.boolean(),
 });
 export type SetAvailabilityInput = z.infer<typeof setAvailabilitySchema>;
+
+// AI-assisted description drafting (see services/aiService.ts +
+// menuItemService.generateMenuItemDescription). Standalone - not tied to an
+// existing item's id - so it can be used from the CREATE dialog too, before
+// the item exists.
+export const generateMenuDescriptionSchema = z.object({
+  name: z.string().trim().min(1, 'Name is required').max(150),
+  category: z.string().trim().max(150).optional(),
+  notes: z.string().trim().max(1000).optional(),
+});
+export type GenerateMenuDescriptionInput = z.infer<typeof generateMenuDescriptionSchema>;
 
 export const menuItemListQuerySchema = z.object({
   categoryId: uuidSchema.optional(),

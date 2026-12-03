@@ -18,6 +18,15 @@ export const create = asyncHandler(async (req: Request, res: Response) => {
   res.status(201).json({ item });
 });
 
+// AI-assisted description draft (menu.manage). Standalone - not tied to an
+// existing item's id - so the create dialog can call it before the item
+// exists. Never saves anything; the staff member reviews/edits the returned
+// text in the form before submitting create/update as normal.
+export const generateDescription = asyncHandler(async (req: Request, res: Response) => {
+  const description = await menuItemService.generateMenuItemDescription(req.params.id, req.body);
+  res.status(200).json({ description });
+});
+
 export const update = asyncHandler(async (req: Request, res: Response) => {
   const item = await menuItemService.updateMenuItem(req.params.id, req.params.itemId, req.body);
   res.status(200).json({ item });
