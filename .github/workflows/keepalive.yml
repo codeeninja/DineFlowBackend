@@ -1,0 +1,19 @@
+name: Keep backend awake
+
+# Render's free tier spins a web service down after ~15 minutes with no
+# traffic, and the next real request then pays a 20-40s cold-start penalty.
+# Pinging the health endpoint every 10 minutes keeps it warm, at zero cost
+# (GitHub Actions' free minutes comfortably cover this).
+on:
+  schedule:
+    - cron: '*/10 * * * *'
+  workflow_dispatch: {}
+
+jobs:
+  ping:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping health endpoint
+        run: |
+          curl -fsS --max-time 60 https://dineflow-backend-pann.onrender.com/api/health || \
+          curl -fsS --max-time 60 https://dineflow-backend-pann.onrender.com/api/health
