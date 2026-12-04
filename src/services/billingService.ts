@@ -1,9 +1,10 @@
-import { Transaction, UniqueConstraintError } from 'sequelize';
-import { sequelize, Order, OrderItem, OrderItemAddon, RestaurantTable, Invoice, Payment, Refund } from '../models';
+import { Op, Transaction, UniqueConstraintError } from 'sequelize';
+import { sequelize, Order, OrderItem, OrderItemAddon, RestaurantTable, TableSession, Invoice, Payment, Refund } from '../models';
 import type { GstBreakdownLine } from '../models/Invoice';
 import type { PaymentMethod } from '../models/Payment';
 import { ApiError } from '../utils/ApiError';
 import { setOrderPaymentStatus, emitOrderStatusChanged } from './orderService';
+import * as tableService from './tableService';
 import { emitInvoiceGenerated, emitPaymentRecorded, emitRefundProcessed } from '../realtime/billingEvents';
 import type { GenerateInvoiceInput, RecordPaymentInput, RefundPaymentInput } from '../validation/billingSchemas';
 
@@ -465,8 +466,47 @@ export async function recordPayment(restaurantId: string, input: RecordPaymentIn
   const order = await Order.findOne({ where: { id: input.orderId, restaurantId } });
   if (order) {
     emitOrderStatusChanged(restaurantId, { id: order.id, paymentStatus: order.paymentStatus });
+    if (order.orderType === 'dine_in' && order.tableId && order.tableSessionId) {
+      await maybeCloseFullyPaidTableSession(restaurantId, order.tableId, order.tableSessionId);
+    }
   }
   return payment;
+}
+
+/**
+ * A dine-in table can have several orders against the same session (separate
+ * rounds, or several participants in a group order) - paying off ANY ONE of
+ * them doesn't mean the table is done. Only once every non-cancelled order on
+ * the session is paid (or refunded - nothing further owed either way) does
+ * the table actually free up, so this re-checks the whole session rather than
+ * just the order that was just paid. Runs after the payment transaction has
+ * already committed (same pattern as the emits above) - closeSession does its
+ * own locking, and losing a race to a concurrent close (another payment
+ * finishing the session first, or staff manually closing it) is a no-op, not
+ * an error.
+ */
+async function maybeCloseFullyPaidTableSession(
+  restaurantId: string,
+  tableId: string,
+  tableSessionId: string,
+): Promise<void> {
+  const session = await TableSession.findOne({ where: { id: tableSessionId, status: 'active' } });
+  if (!session) return;
+
+  const sessionOrders = await Order.findAll({
+    where: { tableSessionId, status: { [Op.ne]: 'cancelled' } },
+  });
+  const allSettled =
+    sessionOrders.length > 0 && sessionOrders.every((o) => o.paymentStatus === 'paid' || o.paymentStatus === 'refunded');
+  if (!allSettled) return;
+
+  try {
+    await tableService.closeSession(restaurantId, tableId, tableSessionId);
+  } catch (err) {
+    if (!(err instanceof ApiError && err.statusCode === 409)) {
+      throw err;
+    }
+  }
 }
 
 // ---------------------------------------------------------------------------
