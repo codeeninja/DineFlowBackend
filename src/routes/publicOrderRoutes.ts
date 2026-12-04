@@ -87,6 +87,15 @@ router.get(
   groupOrderController.getParticipants,
 );
 
+// Every order placed so far at this table's active session - see
+// groupOrderController.getSessionOrders / groupOrderService.getSessionOrders.
+router.get(
+  '/tables/:qrToken/group/orders',
+  validateParams(qrTokenParamSchema),
+  validateQuery(z.object({ participantToken: z.string().trim().min(10).max(64) })),
+  groupOrderController.getSessionOrders,
+);
+
 router.post(
   '/tables/:qrToken/orders',
   validateParams(qrTokenParamSchema),

@@ -6,6 +6,7 @@ import { ApiError } from '../utils/ApiError';
 import { hashOpaqueToken } from '../utils/tokens';
 import { env } from '../config/env';
 import { openSessionWithinTransaction } from './tableService';
+import { listOrdersByTableSessionPublic } from './orderService';
 import { emitSessionParticipantJoined } from '../realtime/sessionEvents';
 
 /**
@@ -482,4 +483,28 @@ export async function getParticipantRoster(qrToken: string, participantToken: st
     groupCode: session.groupCode,
     participants: participants.map(serializeParticipant),
   };
+}
+
+/**
+ * Every order placed so far at this table's active session, oldest first -
+ * fixes a real bug: placing a second/third order used to make the customer's
+ * app forget about every earlier one (it only ever tracked the single most
+ * recently placed order id). Gated by the same own-verified-participantToken
+ * check as `getParticipantRoster` above - a customer can see every order on
+ * THEIR table's group, never another table's.
+ */
+export async function getSessionOrders(qrToken: string, participantToken: string) {
+  const table = await findTableByQrToken(qrToken);
+  const session = await TableSession.findOne({ where: { tableId: table.id, status: 'active' } });
+  if (!session) {
+    throw ApiError.notFound('No active group order for this table.');
+  }
+
+  const requester = await findVerifiedParticipant(session.id, participantToken);
+  if (!requester) {
+    throw ApiError.unauthorized("Could not verify your device for this table's group order.");
+  }
+
+  const orders = await listOrdersByTableSessionPublic(session.id);
+  return { tableSessionId: session.id, orders };
 }

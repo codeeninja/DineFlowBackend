@@ -284,6 +284,24 @@ export async function listOrders(restaurantId: string, filters: { status?: Order
   return orders.map(serializeOrder);
 }
 
+/**
+ * Every order placed against one dine-in table session, oldest first - the
+ * customer-facing "everything ordered at this table so far" view. A table
+ * session can have several orders (separate rounds, or several participants
+ * in a group order each placing their own) and each one previously vanished
+ * from the customer's view the moment they placed another - see
+ * groupOrderService.ts's `getSessionOrders`, which gates this by the
+ * requester's own verified participantToken before calling it.
+ */
+export async function listOrdersByTableSessionPublic(tableSessionId: string) {
+  const orders = await Order.findAll({
+    where: { tableSessionId },
+    include: DEFAULT_INCLUDE,
+    order: [['createdAt', 'ASC']],
+  });
+  return orders.map(serializeOrder);
+}
+
 // ---------------------------------------------------------------------------
 // Order creation (shared core for both the staff route and the public QR route)
 // ---------------------------------------------------------------------------

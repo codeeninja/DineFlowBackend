@@ -37,3 +37,9 @@ export const getParticipants = asyncHandler(async (req: Request, res: Response) 
   const result = await groupOrderService.getParticipantRoster(req.params.qrToken, participantToken);
   res.status(200).json(result);
 });
+
+export const getSessionOrders = asyncHandler(async (req: Request, res: Response) => {
+  const participantToken = (req.query as { participantToken?: string }).participantToken ?? '';
+  const result = await groupOrderService.getSessionOrders(req.params.qrToken, participantToken);
+  res.status(200).json(result);
+});
