@@ -9,18 +9,29 @@ import type { AuthResult } from '../services/authService';
 const REFRESH_COOKIE_NAME = 'dineflow_refresh_token';
 const REFRESH_COOKIE_PATH = '/api/auth';
 
+// Frontend (Cloudflare Pages) and backend (Render) are different origins in
+// production, so the refresh cookie must be SameSite=None to be sent on
+// cross-site XHR at all - browsers require Secure whenever SameSite=None is
+// used, which is why this is tied to the same cookieSecure flag.
+const REFRESH_COOKIE_SAME_SITE = env.cookieSecure ? ('none' as const) : ('lax' as const);
+
 function setRefreshCookie(res: Response, refreshToken: string): void {
   res.cookie(REFRESH_COOKIE_NAME, refreshToken, {
     httpOnly: true,
     secure: env.cookieSecure,
-    sameSite: 'lax',
+    sameSite: REFRESH_COOKIE_SAME_SITE,
     path: REFRESH_COOKIE_PATH,
     maxAge: parseDurationMs(env.jwt.refreshExpiresIn),
   });
 }
 
 function clearRefreshCookie(res: Response): void {
-  res.clearCookie(REFRESH_COOKIE_NAME, { path: REFRESH_COOKIE_PATH });
+  res.clearCookie(REFRESH_COOKIE_NAME, {
+    path: REFRESH_COOKIE_PATH,
+    httpOnly: true,
+    secure: env.cookieSecure,
+    sameSite: REFRESH_COOKIE_SAME_SITE,
+  });
 }
 
 function respondWithAuth(res: Response, status: number, result: AuthResult): void {
