@@ -253,3 +253,16 @@ export async function createCustomerFeedback(restaurantId: string, customerId: s
 
   return serializeFeedback(feedback);
 }
+
+/**
+ * Idempotency check for the public post-serve feedback endpoint (see
+ * publicOrderService.ts) - there's no unique constraint on `order_id` here
+ * (multiple feedback rows per order are allowed by the CRM-facing
+ * `createCustomerFeedback` above), so the public flow pre-checks via this
+ * lookup and simply returns whatever's already there instead of creating a
+ * duplicate.
+ */
+export async function findFeedbackByOrderId(orderId: string) {
+  const feedback = await CustomerFeedback.findOne({ where: { orderId } });
+  return feedback ? serializeFeedback(feedback) : null;
+}

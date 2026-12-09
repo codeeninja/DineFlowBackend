@@ -17,3 +17,18 @@ export const getOrder = asyncHandler(async (req: Request, res: Response) => {
   const order = await publicOrderService.getPublicOrder(req.params.orderId);
   res.status(200).json({ order });
 });
+
+export const submitFeedback = asyncHandler(async (req: Request, res: Response) => {
+  const feedback = await publicOrderService.submitOrderFeedbackPublic(req.params.orderId, req.body);
+  res.status(200).json({ feedback });
+});
+
+export const removeOrderItem = asyncHandler(async (req: Request, res: Response) => {
+  const result = await publicOrderService.removeOrderItem(req.params.orderId, req.params.itemId);
+  res.status(200).json(result);
+});
+
+export const cancelOrder = asyncHandler(async (req: Request, res: Response) => {
+  const order = await publicOrderService.cancelOrder(req.params.orderId);
+  res.status(200).json({ order });
+});

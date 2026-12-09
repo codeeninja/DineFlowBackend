@@ -1,8 +1,11 @@
 import { Restaurant, RestaurantTable, TableSession } from '../models';
 import { ApiError } from '../utils/ApiError';
-import { createOrder, getOrderByIdPublic } from './orderService';
+import { createOrder, getOrderByIdPublic, removeOrderItemPublic, cancelOrderPublic } from './orderService';
 import { getActiveSessionSummary, findVerifiedParticipant } from './groupOrderService';
-import type { CreatePublicOrderInput } from '../validation/orderSchemas';
+import { createCustomerFeedback, findFeedbackByOrderId } from './customerService';
+import type { CreatePublicOrderInput, SubmitOrderFeedbackInput } from '../validation/orderSchemas';
+
+const FEEDBACK_ELIGIBLE_STATUSES = ['served', 'completed'];
 
 /**
  * Public, unauthenticated lookup for the QR-ordering landing page:
@@ -89,4 +92,54 @@ export async function createPublicOrder(qrToken: string, input: CreatePublicOrde
 /** Public, unauthenticated order-status lookup for the customer-facing status view. */
 export async function getPublicOrder(orderId: string) {
   return getOrderByIdPublic(orderId);
+}
+
+/**
+ * Public, unauthenticated post-serve feedback: `POST /api/public/orders/:orderId/feedback`.
+ * Follows the EXACT same "bare orderId as bearer token" precedent as
+ * `getPublicOrder` above - no participantToken needed, the (unguessable
+ * UUIDv4) orderId is already this codebase's capability token for a single
+ * order. Idempotent: a second submission for the same order just returns the
+ * first one instead of erroring or creating a duplicate.
+ */
+export async function submitOrderFeedbackPublic(orderId: string, input: SubmitOrderFeedbackInput) {
+  const order = await getOrderByIdPublic(orderId);
+
+  if (!FEEDBACK_ELIGIBLE_STATUSES.includes(order.status)) {
+    throw ApiError.badRequest('Feedback can only be submitted once your order has been served.');
+  }
+  if (!order.customerId) {
+    throw ApiError.badRequest('This order has no customer to attach feedback to.');
+  }
+
+  const existing = await findFeedbackByOrderId(orderId);
+  if (existing) {
+    return existing;
+  }
+
+  return createCustomerFeedback(order.restaurantId, order.customerId, {
+    orderId,
+    rating: input.rating,
+    comment: input.comment ?? null,
+  });
+}
+
+/**
+ * Public, unauthenticated grace-window item removal:
+ * `DELETE /api/public/orders/:orderId/items/:itemId`. See orderService.ts's
+ * `removeOrderItemPublic` for the gating/totals-recompute/last-item-cancels
+ * logic - this is a thin pass-through, same façade pattern as the rest of
+ * this file.
+ */
+export async function removeOrderItem(orderId: string, itemId: string) {
+  return removeOrderItemPublic(orderId, itemId);
+}
+
+/**
+ * Public, unauthenticated grace-window whole-order cancel:
+ * `POST /api/public/orders/:orderId/cancel`. See orderService.ts's
+ * `cancelOrderPublic` for the gating logic.
+ */
+export async function cancelOrder(orderId: string) {
+  return cancelOrderPublic(orderId);
 }

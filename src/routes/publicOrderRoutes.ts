@@ -11,6 +11,9 @@ import {
   joinGroupSchema,
   verifyOtpSchema,
   quickJoinSchema,
+  orderIdParamSchema,
+  orderItemParamSchema,
+  submitOrderFeedbackSchema,
 } from '../validation/orderSchemas';
 import { z } from 'zod';
 
@@ -107,6 +110,30 @@ router.get(
   '/orders/:orderId',
   validateParams(z.object({ orderId: z.string().uuid() })),
   publicOrderController.getOrder,
+);
+
+// Post-serve rating & feedback - same bare-orderId-as-bearer-token precedent
+// as the GET above. See publicOrderService.ts's `submitOrderFeedbackPublic`.
+router.post(
+  '/orders/:orderId/feedback',
+  validateParams(orderIdParamSchema),
+  validateBody(submitOrderFeedbackSchema),
+  publicOrderController.submitFeedback,
+);
+
+// Grace-window cancel of a just-placed order, or removal of one line item -
+// see orderService.ts's `removeOrderItemPublic`/`cancelOrderPublic` for the
+// `pending` + GRACE_WINDOW_MINUTES gating.
+router.delete(
+  '/orders/:orderId/items/:itemId',
+  validateParams(orderItemParamSchema),
+  publicOrderController.removeOrderItem,
+);
+
+router.post(
+  '/orders/:orderId/cancel',
+  validateParams(orderIdParamSchema),
+  publicOrderController.cancelOrder,
 );
 
 export default router;

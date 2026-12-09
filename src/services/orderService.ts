@@ -1,4 +1,4 @@
-import { Transaction, UniqueConstraintError, WhereOptions } from 'sequelize';
+import { Op, Transaction, UniqueConstraintError, WhereOptions } from 'sequelize';
 import {
   sequelize,
   Order,
@@ -179,6 +179,74 @@ async function buildOrderItemSnapshots(
   return { snapshots, subtotal, taxAmount };
 }
 
+/**
+ * Recomputes an order's `subtotal`/`taxAmount`/`totalAmount` from a given set
+ * of (already-snapshotted) items - used by the public remove-item path below
+ * when a customer drops a line from a still-`pending` order. Mirrors the
+ * exact tax-rate-grouping logic already proven in billingService.ts's
+ * `computeGstBreakdown` (group by `gstRateSnapshot`, sum `lineTotal` per rate,
+ * tax = taxable * rate / 100, rounding after every accumulation) so order
+ * creation and this path can never disagree on what an order's totals mean.
+ * Deliberately NOT wired into `buildOrderItemSnapshots`/`createOrder` above -
+ * that path already computes the same numbers inline as it builds the
+ * snapshots in the first place, and refactoring it to route through this
+ * generic, re-fetch-from-DB-shaped helper is out of scope for this change.
+ */
+export function recomputeOrderTotals(
+  items: { lineTotal: number; gstRateSnapshot: number }[],
+): { subtotal: number; taxAmount: number } {
+  const taxableByRate = new Map<number, number>();
+  let subtotal = 0;
+
+  for (const item of items) {
+    subtotal = round2(subtotal + item.lineTotal);
+    taxableByRate.set(item.gstRateSnapshot, round2((taxableByRate.get(item.gstRateSnapshot) ?? 0) + item.lineTotal));
+  }
+
+  let taxAmount = 0;
+  for (const [gstRate, taxableAmount] of taxableByRate.entries()) {
+    taxAmount = round2(taxAmount + round2(taxableAmount * (gstRate / 100)));
+  }
+
+  return { subtotal, taxAmount };
+}
+
+// ---------------------------------------------------------------------------
+// Live kitchen-queue ETA (transparent, rough heuristic - there is no
+// historical prep-time data anywhere in this codebase to do better than this)
+// ---------------------------------------------------------------------------
+
+const ETA_BASE_MINUTES = 8;
+const ETA_PER_QUEUED_ORDER_MINUTES = 5;
+const ETA_MAX_MINUTES = 45;
+const ETA_ELIGIBLE_STATUSES: OrderStatus[] = ['pending', 'accepted', 'preparing'];
+
+/**
+ * `etaMinutes` is only meaningful while the kitchen hasn't finished with the
+ * order yet - `null` for `ready`/`served`/`completed`/`cancelled`. Counts
+ * every OTHER order in this restaurant that's actively ahead of this one in
+ * the kitchen queue (`accepted`/`preparing`, placed earlier) - deliberately
+ * not fancier than that; there's no historical prep-time data to ground a
+ * more "precise" estimate in, so this stays an honest, rough heuristic.
+ */
+async function computeEtaMinutes(order: Order, transaction?: Transaction): Promise<number | null> {
+  if (!ETA_ELIGIBLE_STATUSES.includes(order.status)) {
+    return null;
+  }
+
+  const ordersAhead = await Order.count({
+    where: {
+      restaurantId: order.restaurantId,
+      status: { [Op.in]: ['accepted', 'preparing'] },
+      createdAt: { [Op.lt]: order.createdAt },
+      id: { [Op.ne]: order.id },
+    },
+    transaction,
+  });
+
+  return Math.min(ETA_MAX_MINUTES, ETA_BASE_MINUTES + ordersAhead * ETA_PER_QUEUED_ORDER_MINUTES);
+}
+
 // ---------------------------------------------------------------------------
 // Serialization
 // ---------------------------------------------------------------------------
@@ -269,7 +337,7 @@ export async function getOrder(restaurantId: string, orderId: string) {
 /** Unscoped-by-restaurant lookup for the public, unauthenticated customer order-status view. */
 export async function getOrderByIdPublic(orderId: string) {
   const order = await findOrderOrThrow({ id: orderId });
-  return serializeOrder(order);
+  return { ...serializeOrder(order), etaMinutes: await computeEtaMinutes(order) };
 }
 
 export async function listOrders(restaurantId: string, filters: { status?: OrderStatus } = {}) {
@@ -299,7 +367,9 @@ export async function listOrdersByTableSessionPublic(tableSessionId: string) {
     include: DEFAULT_INCLUDE,
     order: [['createdAt', 'ASC']],
   });
-  return orders.map(serializeOrder);
+  return Promise.all(
+    orders.map(async (order) => ({ ...serializeOrder(order), etaMinutes: await computeEtaMinutes(order) })),
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -657,6 +727,118 @@ export async function updateOrderItemKitchenStatus(
   const serialized = serializeOrderItem(item);
   emitOrderItemStatusChanged(restaurantId, orderId, serialized);
   return serialized;
+}
+
+// ---------------------------------------------------------------------------
+// Public grace-window cancel / remove-item (customer-facing QR flow) - see
+// server/src/services/publicOrderService.ts, which is the public façade that
+// actually calls these. Both actions are gated identically: the order must
+// still be `pending` (the instant staff accepts it, that's it - no more
+// customer edits) AND within `GRACE_WINDOW_MINUTES` of `order.createdAt`.
+// Every `OrderItem` starts at `kitchenStatus: 'new'` and stock is only ever
+// deducted on the transition to `'preparing'` (see
+// `updateOrderItemKitchenStatus` above) - so while the gate above holds, every
+// item on the order is guaranteed to still be at `'new'`, meaning removing
+// one needs zero restock logic.
+// ---------------------------------------------------------------------------
+
+const GRACE_WINDOW_MINUTES = 3;
+
+function assertCancellableByCustomer(order: Order): void {
+  if (order.orderType !== 'dine_in') {
+    // No QR/table context exists for a non-dine-in order from this public
+    // surface at all - this public façade is QR-table-scoped by design.
+    throw ApiError.badRequest('This action is only available for dine-in orders placed via a table QR code.');
+  }
+  if (order.status !== 'pending') {
+    throw ApiError.conflict(
+      'This order can no longer be changed - the kitchen may have already started on it.',
+    );
+  }
+  const elapsedMs = Date.now() - new Date(order.createdAt).getTime();
+  if (elapsedMs > GRACE_WINDOW_MINUTES * 60 * 1000) {
+    throw ApiError.conflict(
+      'The window to change this order has passed - the kitchen may have already started on it.',
+    );
+  }
+}
+
+/**
+ * Removes one line item from a still-`pending`, still-within-grace-window
+ * order. If this was the LAST remaining item, cancels the whole order
+ * instead of leaving a zero-item, non-zero-status order sitting in `pending`
+ * - the caller gets `{ cancelled: true }` back so it can message that
+ * distinctly from a plain "item removed".
+ */
+export async function removeOrderItemPublic(orderId: string, itemId: string) {
+  let cancelled = false;
+
+  const resultOrderId = await sequelize.transaction(async (transaction) => {
+    const order = await Order.findOne({ where: { id: orderId }, transaction, lock: Transaction.LOCK.UPDATE });
+    if (!order) {
+      throw ApiError.notFound('Order not found');
+    }
+    assertCancellableByCustomer(order);
+
+    const item = await OrderItem.findOne({
+      where: { id: itemId, orderId: order.id },
+      transaction,
+      lock: Transaction.LOCK.UPDATE,
+    });
+    if (!item) {
+      throw ApiError.notFound('Order item not found');
+    }
+
+    const itemCount = await OrderItem.count({ where: { orderId: order.id }, transaction });
+
+    if (itemCount <= 1) {
+      order.status = 'cancelled';
+      order.cancelReason = 'Cancelled by customer (last item removed)';
+      await order.save({ transaction });
+      cancelled = true;
+      return order.id;
+    }
+
+    await item.destroy({ transaction });
+
+    const remainingItems = await OrderItem.findAll({ where: { orderId: order.id }, transaction });
+    const { subtotal, taxAmount } = recomputeOrderTotals(remainingItems);
+    order.subtotal = subtotal;
+    order.taxAmount = taxAmount;
+    order.totalAmount = round2(subtotal + taxAmount - order.discountAmount);
+    await order.save({ transaction });
+    return order.id;
+  });
+
+  const full = await getOrderByIdPublic(resultOrderId);
+  emitOrderStatusChanged(full.restaurantId, full);
+  if (full.tableSessionId) {
+    emitSessionOrderAdded(full.tableSessionId, full);
+  }
+  return { order: full, cancelled };
+}
+
+/** Cancels a still-`pending`, still-within-grace-window order outright. */
+export async function cancelOrderPublic(orderId: string) {
+  const resultOrderId = await sequelize.transaction(async (transaction) => {
+    const order = await Order.findOne({ where: { id: orderId }, transaction, lock: Transaction.LOCK.UPDATE });
+    if (!order) {
+      throw ApiError.notFound('Order not found');
+    }
+    assertCancellableByCustomer(order);
+
+    order.status = 'cancelled';
+    order.cancelReason = 'Cancelled by customer';
+    await order.save({ transaction });
+    return order.id;
+  });
+
+  const full = await getOrderByIdPublic(resultOrderId);
+  emitOrderStatusChanged(full.restaurantId, full);
+  if (full.tableSessionId) {
+    emitSessionOrderAdded(full.tableSessionId, full);
+  }
+  return full;
 }
 
 // ---------------------------------------------------------------------------

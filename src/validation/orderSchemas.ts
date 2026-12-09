@@ -130,3 +130,27 @@ export type OrderListQuery = z.infer<typeof orderListQuerySchema>;
 export const qrTokenParamSchema = z.object({
   qrToken: z.string().trim().min(1),
 });
+
+// ---------------------------------------------------------------------------
+// Public, unauthenticated single-order actions (bare orderId as the bearer
+// token, same precedent as GET /api/public/orders/:orderId - see
+// publicOrderService.ts/orderService.ts's `getOrderByIdPublic`).
+// ---------------------------------------------------------------------------
+
+export const orderIdParamSchema = z.object({
+  orderId: z.string().uuid('A valid orderId is required'),
+});
+export type OrderIdParam = z.infer<typeof orderIdParamSchema>;
+
+export const orderItemParamSchema = z.object({
+  orderId: z.string().uuid('A valid orderId is required'),
+  itemId: z.string().uuid('A valid itemId is required'),
+});
+export type OrderItemParam = z.infer<typeof orderItemParamSchema>;
+
+// Post-serve rating & feedback (POST /api/public/orders/:orderId/feedback).
+export const submitOrderFeedbackSchema = z.object({
+  rating: z.number().int().min(1, 'Rating must be between 1 and 5').max(5, 'Rating must be between 1 and 5'),
+  comment: z.string().trim().max(500).optional().nullable(),
+});
+export type SubmitOrderFeedbackInput = z.infer<typeof submitOrderFeedbackSchema>;
