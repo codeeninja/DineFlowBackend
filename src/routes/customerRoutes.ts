@@ -90,4 +90,16 @@ router.post(
   customerController.createFeedback,
 );
 
+// Every feedback row for the restaurant, including anonymous rows the public
+// QR-ordering flow's default no-OTP path produces (no customerId at all) -
+// see customerService.listAllRestaurantFeedback.
+router.get(
+  '/:id/feedback',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('customers.view'),
+  validateParams(restaurantIdParamSchema),
+  customerController.listAllFeedback,
+);
+
 export default router;

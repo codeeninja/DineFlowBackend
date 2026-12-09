@@ -37,6 +37,11 @@ export const listFeedback = asyncHandler(async (req: Request, res: Response) => 
   res.status(200).json({ feedback });
 });
 
+export const listAllFeedback = asyncHandler(async (req: Request, res: Response) => {
+  const feedback = await customerService.listAllRestaurantFeedback(req.params.id);
+  res.status(200).json({ feedback });
+});
+
 export const createFeedback = asyncHandler(async (req: Request, res: Response) => {
   const feedback = await customerService.createCustomerFeedback(req.params.id, req.params.customerId, req.body);
   res.status(201).json({ feedback });
