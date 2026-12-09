@@ -2,7 +2,7 @@ import { Restaurant, RestaurantTable, TableSession } from '../models';
 import { ApiError } from '../utils/ApiError';
 import { createOrder, getOrderByIdPublic, removeOrderItemPublic, cancelOrderPublic } from './orderService';
 import { getActiveSessionSummary, findVerifiedParticipant } from './groupOrderService';
-import { createCustomerFeedback, findFeedbackByOrderId } from './customerService';
+import { createCustomerFeedback, createAnonymousOrderFeedback, findFeedbackByOrderId } from './customerService';
 import type { CreatePublicOrderInput, SubmitOrderFeedbackInput } from '../validation/orderSchemas';
 
 const FEEDBACK_ELIGIBLE_STATUSES = ['served', 'completed'];
@@ -108,13 +108,20 @@ export async function submitOrderFeedbackPublic(orderId: string, input: SubmitOr
   if (!FEEDBACK_ELIGIBLE_STATUSES.includes(order.status)) {
     throw ApiError.badRequest('Feedback can only be submitted once your order has been served.');
   }
-  if (!order.customerId) {
-    throw ApiError.badRequest('This order has no customer to attach feedback to.');
-  }
 
   const existing = await findFeedbackByOrderId(orderId);
   if (existing) {
     return existing;
+  }
+
+  // The default "quick scan and order" flow never collects a phone number
+  // (no OTP step), so most public orders have no resolved `customerId` at
+  // all - that's the common case, not an error, and must not block feedback.
+  if (!order.customerId) {
+    return createAnonymousOrderFeedback(order.restaurantId, orderId, {
+      rating: input.rating,
+      comment: input.comment ?? null,
+    });
   }
 
   return createCustomerFeedback(order.restaurantId, order.customerId, {

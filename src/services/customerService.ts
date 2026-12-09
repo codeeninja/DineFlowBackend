@@ -233,6 +233,36 @@ export async function listCustomerFeedback(restaurantId: string, customerId: str
   return rows.map(serializeFeedback);
 }
 
+/**
+ * Every feedback row for the restaurant, newest first - including the
+ * anonymous rows the public QR-ordering flow's default "quick scan and
+ * order" path produces (no customerId at all; see
+ * `createAnonymousOrderFeedback` below). Without this, anonymous feedback -
+ * which is the COMMON case, not the exception - would have nowhere to be
+ * seen at all, since `listCustomerFeedback` above requires an existing,
+ * owned customer to look it up by.
+ */
+export async function listAllRestaurantFeedback(restaurantId: string, limit = 100) {
+  const rows = await CustomerFeedback.findAll({
+    where: { restaurantId },
+    include: [
+      { model: Customer, as: 'customer', attributes: ['id', 'name', 'phone'] },
+      { model: Order, as: 'order', attributes: ['id', 'orderNumber'] },
+    ],
+    order: [['createdAt', 'DESC']],
+    limit,
+  });
+  return rows.map((row) => {
+    const customer = row.get('customer') as Customer | undefined;
+    const order = row.get('order') as Order | undefined;
+    return {
+      ...serializeFeedback(row),
+      customerName: customer?.name ?? null,
+      orderNumber: order?.orderNumber ?? null,
+    };
+  });
+}
+
 export async function createCustomerFeedback(restaurantId: string, customerId: string, input: CreateFeedbackInput) {
   await findOwnedCustomer(restaurantId, customerId);
 
@@ -265,4 +295,26 @@ export async function createCustomerFeedback(restaurantId: string, customerId: s
 export async function findFeedbackByOrderId(orderId: string) {
   const feedback = await CustomerFeedback.findOne({ where: { orderId } });
   return feedback ? serializeFeedback(feedback) : null;
+}
+
+/**
+ * Feedback for an order with no resolved `customerId` - the common case for
+ * the default "quick scan and order" QR flow, which never collects a phone
+ * number (no OTP step), so `createOrder` never has anything to resolve a
+ * `Customer` from (see orderService.ts's `createOrder`: `customerId` stays
+ * null whenever `customerPhone` is empty). `createCustomerFeedback` above
+ * requires an EXISTING owned customer and can't be reused here - this writes
+ * the feedback row directly with `customerId: null` (the column already
+ * allows it) rather than fabricating a placeholder Customer record with no
+ * real identifying info to key on.
+ */
+export async function createAnonymousOrderFeedback(restaurantId: string, orderId: string, input: CreateFeedbackInput) {
+  const feedback = await CustomerFeedback.create({
+    restaurantId,
+    customerId: null,
+    orderId,
+    rating: input.rating,
+    comment: input.comment ?? null,
+  });
+  return serializeFeedback(feedback);
 }
