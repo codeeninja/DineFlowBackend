@@ -44,3 +44,23 @@ export const bestSellersQuerySchema = z
     path: ['start'],
   });
 export type BestSellersQuery = z.infer<typeof bestSellersQuerySchema>;
+
+// Item-wise sales - same date-range shape as every other report, plus a
+// free-text `search` (matched against the menu item name, case-insensitive)
+// and simple offset pagination. Deliberately its own flat object for the
+// same reason as `bestSellersQuerySchema` above (a clean single error path
+// from `.refine()` on validation failure).
+export const itemWiseSalesQuerySchema = z
+  .object({
+    range: z.enum(REPORT_RANGE_PRESETS).default('last7days'),
+    start: isoDate.optional(),
+    end: isoDate.optional(),
+    search: z.string().trim().max(150).optional(),
+    page: z.coerce.number().int().min(1).default(1),
+    pageSize: z.coerce.number().int().min(1).max(100).default(20),
+  })
+  .refine((data) => data.range !== 'custom' || (!!data.start && !!data.end), {
+    message: 'start and end (YYYY-MM-DD) are required when range is "custom"',
+    path: ['start'],
+  });
+export type ItemWiseSalesQuery = z.infer<typeof itemWiseSalesQuerySchema>;

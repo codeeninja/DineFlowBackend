@@ -308,6 +308,268 @@ describe('Reports & Analytics', () => {
     });
   });
 
+  describe('payment-method-breakdown sharePct', () => {
+    it('adds a count-based % split alongside the existing amount fields', async () => {
+      const res = await request(app)
+        .get(`/api/restaurants/${restaurantId}/reports/payment-method-breakdown`)
+        .query({ range: 'today' })
+        .set('Authorization', `Bearer ${ownerToken}`);
+      expect(res.status).toBe(200);
+      const { report } = res.body;
+      expect(report.totalPaymentCount).toBe(2);
+      const cash = report.methods.find((m: { method: string }) => m.method === 'cash');
+      const card = report.methods.find((m: { method: string }) => m.method === 'card');
+      expect(cash.sharePct).toBeCloseTo(50, 1);
+      expect(card.sharePct).toBeCloseTo(50, 1);
+    });
+  });
+
+  describe('payment-status / order-channel / order-type breakdowns, and item-wise sales', () => {
+    let breakdownRestaurantId: string;
+    let breakdownOwnerToken: string;
+    let itemAlpha: { id: string; name: string };
+    let itemBeta: { id: string; name: string };
+
+    async function createFloorHelper(token: string, restId: string) {
+      const res = await request(app)
+        .post(`/api/restaurants/${restId}/floors`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ name: `Floor ${randomUUID()}` });
+      expect(res.status).toBe(201);
+      return res.body.floor;
+    }
+
+    async function createTableHelper(token: string, restId: string, floorId: string) {
+      const res = await request(app)
+        .post(`/api/restaurants/${restId}/tables`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ floorId, tableNumber: `T-${randomUUID()}`, capacity: 4 });
+      expect(res.status).toBe(201);
+      return res.body.table;
+    }
+
+    async function openSession(token: string, restId: string, tableId: string) {
+      const res = await request(app)
+        .post(`/api/restaurants/${restId}/tables/${tableId}/sessions`)
+        .set('Authorization', `Bearer ${token}`)
+        .send();
+      expect(res.status).toBe(201);
+      return res.body.session;
+    }
+
+    async function createDineInOrder(token: string, restId: string, tableSessionId: string, itemId: string, quantity = 1) {
+      const res = await request(app)
+        .post(`/api/restaurants/${restId}/orders`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ orderType: 'dine_in', tableSessionId, items: [{ menuItemId: itemId, quantity }] });
+      expect(res.status).toBe(201);
+      return res.body.order;
+    }
+
+    async function quickJoin(qrToken: string) {
+      const res = await request(app).post(`/api/public/tables/${qrToken}/group/quick`).send({});
+      expect(res.status).toBe(201);
+      return res.body as { participantToken: string };
+    }
+
+    async function placePublicOrder(qrToken: string, participantToken: string, itemId: string, quantity: number) {
+      const res = await request(app)
+        .post(`/api/public/tables/${qrToken}/orders`)
+        .send({ items: [{ menuItemId: itemId, quantity }], participantToken });
+      expect(res.status).toBe(201);
+      return res.body.order;
+    }
+
+    async function refund(token: string, restId: string, paymentId: string, amount: number) {
+      const res = await request(app)
+        .post(`/api/restaurants/${restId}/payments/${paymentId}/refund`)
+        .set('Authorization', `Bearer ${token}`)
+        .send({ amount, reason: 'Test refund' });
+      expect(res.status).toBe(201);
+      return res.body;
+    }
+
+    beforeAll(async () => {
+      const owner = await registerRestaurant('ReportsBreakdownCo');
+      breakdownOwnerToken = owner.token;
+      breakdownRestaurantId = owner.restaurantId;
+
+      const category = await createCategory(breakdownOwnerToken, breakdownRestaurantId, `Cat ${randomUUID()}`);
+      itemAlpha = await createMenuItem(breakdownOwnerToken, breakdownRestaurantId, category.id, {
+        name: `AlphaBurger ${randomUUID()}`,
+        basePrice: 100,
+        gstRate: 0,
+      });
+      itemBeta = await createMenuItem(breakdownOwnerToken, breakdownRestaurantId, category.id, {
+        name: `BetaPizza ${randomUUID()}`,
+        basePrice: 50,
+        gstRate: 0,
+      });
+
+      // Order 1: takeaway, staff-placed, itemAlpha x1 = 100, paid in full (cash).
+      const order1 = await createTakeawayOrder(breakdownOwnerToken, breakdownRestaurantId, itemAlpha.id, 1);
+      await advanceToServed(breakdownOwnerToken, breakdownRestaurantId, order1.id);
+      await recordPayment(breakdownOwnerToken, breakdownRestaurantId, order1.id, 100, 'cash');
+
+      // Order 2: takeaway, staff-placed, itemAlpha x1 = 100, paid (card) then fully refunded -> paymentStatus 'refunded'.
+      const order2 = await createTakeawayOrder(breakdownOwnerToken, breakdownRestaurantId, itemAlpha.id, 1);
+      await advanceToServed(breakdownOwnerToken, breakdownRestaurantId, order2.id);
+      const payment2 = await recordPayment(breakdownOwnerToken, breakdownRestaurantId, order2.id, 100, 'card');
+      await refund(breakdownOwnerToken, breakdownRestaurantId, payment2.id, 100);
+
+      // Order 3: takeaway, staff-placed, itemBeta x1 = 50, left unpaid.
+      await createTakeawayOrder(breakdownOwnerToken, breakdownRestaurantId, itemBeta.id, 1);
+
+      // Order 4: dine-in, staff-placed, itemAlpha x1 = 100, left unpaid.
+      const floor = await createFloorHelper(breakdownOwnerToken, breakdownRestaurantId);
+      const table = await createTableHelper(breakdownOwnerToken, breakdownRestaurantId, floor.id);
+      const session = await openSession(breakdownOwnerToken, breakdownRestaurantId, table.id);
+      await createDineInOrder(breakdownOwnerToken, breakdownRestaurantId, session.id, itemAlpha.id, 1);
+
+      // Order 5: dine-in, public QR self-order (createdByUserId null), itemBeta x2 = 100, left unpaid.
+      const qrTable = await createTableHelper(breakdownOwnerToken, breakdownRestaurantId, floor.id);
+      const { participantToken } = await quickJoin(qrTable.qrToken);
+      await placePublicOrder(qrTable.qrToken, participantToken, itemBeta.id, 2);
+    });
+
+    describe('payment-status-breakdown', () => {
+      it('splits the 5 known orders by payment status with correct counts/revenue/%', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/payment-status-breakdown`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.totalOrders).toBe(5);
+
+        const paid = report.statuses.find((s: { paymentStatus: string }) => s.paymentStatus === 'paid');
+        const refunded = report.statuses.find((s: { paymentStatus: string }) => s.paymentStatus === 'refunded');
+        const unpaid = report.statuses.find((s: { paymentStatus: string }) => s.paymentStatus === 'unpaid');
+
+        expect(paid.orderCount).toBe(1);
+        expect(paid.revenue).toBe(100);
+        expect(paid.sharePct).toBeCloseTo(20, 1);
+
+        expect(refunded.orderCount).toBe(1);
+        expect(refunded.revenue).toBe(100);
+        expect(refunded.sharePct).toBeCloseTo(20, 1);
+
+        expect(unpaid.orderCount).toBe(3);
+        expect(unpaid.revenue).toBe(250); // 50 (order3) + 100 (order4) + 100 (order5)
+        expect(unpaid.sharePct).toBeCloseTo(60, 1);
+      });
+    });
+
+    describe('order-channel-breakdown', () => {
+      it('splits staff-placed vs. public QR self-orders using createdByUserId', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/order-channel-breakdown`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.totalOrders).toBe(5);
+
+        const staff = report.channels.find((c: { channel: string }) => c.channel === 'staff_placed');
+        const qr = report.channels.find((c: { channel: string }) => c.channel === 'qr_self_order');
+        expect(staff.orderCount).toBe(4);
+        expect(staff.sharePct).toBeCloseTo(80, 1);
+        expect(qr.orderCount).toBe(1);
+        expect(qr.sharePct).toBeCloseTo(20, 1);
+      });
+    });
+
+    describe('order-type-split', () => {
+      it('splits dine-in vs. takeaway orders', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/order-type-split`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.totalOrders).toBe(5);
+
+        const takeaway = report.orderTypes.find((t: { orderType: string }) => t.orderType === 'takeaway');
+        const dineIn = report.orderTypes.find((t: { orderType: string }) => t.orderType === 'dine_in');
+        expect(takeaway.orderCount).toBe(3);
+        expect(takeaway.sharePct).toBeCloseTo(60, 1);
+        expect(dineIn.orderCount).toBe(2);
+        expect(dineIn.sharePct).toBeCloseTo(40, 1);
+      });
+    });
+
+    describe('item-wise-sales', () => {
+      it('aggregates quantity/order-count/revenue per item, ranked by revenue', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/item-wise-sales`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.pagination.total).toBe(2);
+        expect(report.items[0].itemName).toBe(itemAlpha.name); // 300 revenue > 150
+        expect(report.items[0].quantitySold).toBe(3);
+        expect(report.items[0].orderCount).toBe(3);
+        expect(report.items[0].revenue).toBe(300);
+        expect(report.items[1].itemName).toBe(itemBeta.name);
+        expect(report.items[1].quantitySold).toBe(3);
+        expect(report.items[1].orderCount).toBe(2);
+        expect(report.items[1].revenue).toBe(150);
+      });
+
+      it('searches by item name (case-insensitive, partial match)', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/item-wise-sales`)
+          .query({ range: 'today', search: 'alphaburger' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.items).toHaveLength(1);
+        expect(report.items[0].itemName).toBe(itemAlpha.name);
+      });
+
+      it('paginates with pageSize', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/item-wise-sales`)
+          .query({ range: 'today', pageSize: 1, page: 2 })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        const { report } = res.body;
+        expect(report.pagination).toEqual({ page: 2, pageSize: 1, total: 2, totalPages: 2 });
+        expect(report.items).toHaveLength(1);
+        expect(report.items[0].itemName).toBe(itemBeta.name);
+      });
+
+      it('CSV export returns every matching row for the range', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/item-wise-sales/export`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        expect(res.headers['content-type']).toMatch(/text\/csv/);
+        expect(res.headers['content-disposition']).toMatch(/attachment; filename="item-wise-sales-.*\.csv"/);
+        const lines = res.text.trim().split('\r\n');
+        expect(lines[0]).toBe('Item,Quantity Sold,Order Count,Revenue');
+        expect(lines).toHaveLength(3); // header + 2 items
+        expect(res.text).toContain(itemAlpha.name);
+        expect(res.text).toContain(itemBeta.name);
+      });
+
+      it('Excel export returns a real SpreadsheetML workbook with every matching row', async () => {
+        const res = await request(app)
+          .get(`/api/restaurants/${breakdownRestaurantId}/reports/item-wise-sales/export-excel`)
+          .query({ range: 'today' })
+          .set('Authorization', `Bearer ${breakdownOwnerToken}`);
+        expect(res.status).toBe(200);
+        expect(res.headers['content-type']).toMatch(/application\/vnd\.ms-excel/);
+        expect(res.headers['content-disposition']).toMatch(/attachment; filename="item-wise-sales-.*\.xls"/);
+        expect(res.text).toContain('<?mso-application progid="Excel.Sheet"?>');
+        expect(res.text).toContain(itemAlpha.name);
+        expect(res.text).toContain(itemBeta.name);
+      });
+    });
+  });
+
   describe('order-cancellation-analysis', () => {
     it('reports the cancelled count/rate and reason breakdown for "today"', async () => {
       const res = await request(app)

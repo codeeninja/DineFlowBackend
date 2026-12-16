@@ -1,7 +1,7 @@
 import { QueryTypes } from 'sequelize';
 import { sequelize } from '../models';
 import { ApiError } from '../utils/ApiError';
-import type { BestSellersQuery, ReportDateRangeQuery } from '../validation/reportSchemas';
+import type { BestSellersQuery, ItemWiseSalesQuery, ReportDateRangeQuery } from '../validation/reportSchemas';
 
 // ---------------------------------------------------------------------------
 // Reports & Analytics - read-only aggregation over data owned by the Orders
@@ -283,11 +283,144 @@ export async function getPaymentMethodBreakdown(restaurantId: string, range: Res
     };
   });
   const totalNetRevenue = round2(methods.reduce((sum, m) => sum + m.netRevenue, 0));
+  const totalPaymentCount = methods.reduce((sum, m) => sum + m.paymentCount, 0);
 
   return {
     range: { startDate: range.startDate, endDate: range.endDate },
     totalNetRevenue,
-    methods,
+    totalPaymentCount,
+    // % split of paid orders by method (by payment count, not amount - a
+    // ₹5 cash tip and a ₹5000 card bill should each count as one payment
+    // here; `netRevenue`/`totalNetRevenue` already gives the amount-based
+    // view for anyone who wants that instead).
+    methods: methods.map((m) => ({
+      ...m,
+      sharePct: totalPaymentCount > 0 ? round2((m.paymentCount / totalPaymentCount) * 100) : 0,
+    })),
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4b. Payment status breakdown (Order.paymentStatus - stable/committed)
+// ---------------------------------------------------------------------------
+
+/**
+ * Unlike the revenue-oriented reports above, this (and the channel/order-type
+ * splits below) deliberately does NOT exclude cancelled orders - it describes
+ * the billing-state distribution of every order placed in the range,
+ * cancelled ones included (a cancelled order can still be sitting at
+ * `unpaid` or have been `refunded`), not a revenue figure.
+ */
+export async function getPaymentStatusBreakdown(restaurantId: string, range: ResolvedRange) {
+  const rows = await sequelize.query<{ payment_status: string; order_count: string; revenue: string }>(
+    `SELECT payment_status,
+            COUNT(*) AS order_count,
+            COALESCE(SUM(total_amount), 0) AS revenue
+     FROM orders
+     WHERE restaurant_id = :restaurantId
+       AND created_at >= :start AND created_at <= :end
+     GROUP BY payment_status
+     ORDER BY order_count DESC`,
+    { replacements: { restaurantId, start: range.startTs, end: range.endTs }, type: QueryTypes.SELECT },
+  );
+
+  const totalOrders = rows.reduce((sum, r) => sum + Number(r.order_count), 0);
+  const statuses = rows.map((r) => {
+    const orderCount = Number(r.order_count);
+    return {
+      paymentStatus: r.payment_status,
+      orderCount,
+      revenue: round2(Number(r.revenue)),
+      sharePct: totalOrders > 0 ? round2((orderCount / totalOrders) * 100) : 0,
+    };
+  });
+
+  return {
+    range: { startDate: range.startDate, endDate: range.endDate },
+    totalOrders,
+    statuses,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4c. Order channel breakdown (derived - Order has no dedicated "channel"
+// column; see comment below)
+// ---------------------------------------------------------------------------
+
+/**
+ * "Channel" signal: `Order.createdByUserId` is the real, existing field that
+ * distinguishes the two ways an order enters this system -
+ *  - staff-placed: `orderService.createOrder` always stamps the acting
+ *    staff member's user id onto `createdByUserId` (see orderService.ts).
+ *  - public QR self-order: `publicOrderService.ts` (the no-auth, customer
+ *    facing ordering flow) explicitly sets `createdByUserId: null` - there
+ *    is no logged-in staff user to attribute it to.
+ * No new column is introduced - this just derives the split from that
+ * already-meaningful, existing signal.
+ */
+export async function getOrderChannelBreakdown(restaurantId: string, range: ResolvedRange) {
+  const rows = await sequelize.query<{ channel: string; order_count: string; revenue: string }>(
+    `SELECT CASE WHEN created_by_user_id IS NULL THEN 'qr_self_order' ELSE 'staff_placed' END AS channel,
+            COUNT(*) AS order_count,
+            COALESCE(SUM(total_amount), 0) AS revenue
+     FROM orders
+     WHERE restaurant_id = :restaurantId
+       AND created_at >= :start AND created_at <= :end
+     GROUP BY channel
+     ORDER BY order_count DESC`,
+    { replacements: { restaurantId, start: range.startTs, end: range.endTs }, type: QueryTypes.SELECT },
+  );
+
+  const totalOrders = rows.reduce((sum, r) => sum + Number(r.order_count), 0);
+  const channels = rows.map((r) => {
+    const orderCount = Number(r.order_count);
+    return {
+      channel: r.channel as 'qr_self_order' | 'staff_placed',
+      orderCount,
+      revenue: round2(Number(r.revenue)),
+      sharePct: totalOrders > 0 ? round2((orderCount / totalOrders) * 100) : 0,
+    };
+  });
+
+  return {
+    range: { startDate: range.startDate, endDate: range.endDate },
+    totalOrders,
+    channels,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// 4d. Order type split (Order.orderType - already an existing column)
+// ---------------------------------------------------------------------------
+
+export async function getOrderTypeSplit(restaurantId: string, range: ResolvedRange) {
+  const rows = await sequelize.query<{ order_type: string; order_count: string; revenue: string }>(
+    `SELECT order_type,
+            COUNT(*) AS order_count,
+            COALESCE(SUM(total_amount), 0) AS revenue
+     FROM orders
+     WHERE restaurant_id = :restaurantId
+       AND created_at >= :start AND created_at <= :end
+     GROUP BY order_type
+     ORDER BY order_count DESC`,
+    { replacements: { restaurantId, start: range.startTs, end: range.endTs }, type: QueryTypes.SELECT },
+  );
+
+  const totalOrders = rows.reduce((sum, r) => sum + Number(r.order_count), 0);
+  const orderTypes = rows.map((r) => {
+    const orderCount = Number(r.order_count);
+    return {
+      orderType: r.order_type,
+      orderCount,
+      revenue: round2(Number(r.revenue)),
+      sharePct: totalOrders > 0 ? round2((orderCount / totalOrders) * 100) : 0,
+    };
+  });
+
+  return {
+    range: { startDate: range.startDate, endDate: range.endDate },
+    totalOrders,
+    orderTypes,
   };
 }
 
@@ -447,6 +580,102 @@ export async function getInventoryConsumption(restaurantId: string, range: Resol
 }
 
 // ---------------------------------------------------------------------------
+// 8. Item-wise sales (paginated/searchable - order_items / menu_items)
+// ---------------------------------------------------------------------------
+
+async function queryItemWiseSales(
+  restaurantId: string,
+  range: ResolvedRange,
+  search: string | undefined,
+  limit: number,
+  offset: number,
+) {
+  const searchPattern = search && search.trim() ? `%${search.trim()}%` : null;
+  const rows = await sequelize.query<{
+    menu_item_id: string;
+    item_name: string;
+    quantity_sold: string;
+    order_count: string;
+    revenue: string;
+  }>(
+    `SELECT mi.id AS menu_item_id, mi.name AS item_name,
+            COALESCE(SUM(oi.quantity), 0) AS quantity_sold,
+            COUNT(DISTINCT oi.order_id) AS order_count,
+            COALESCE(SUM(oi.line_total), 0) AS revenue
+     FROM order_items oi
+     JOIN orders o ON o.id = oi.order_id
+     JOIN menu_items mi ON mi.id = oi.menu_item_id
+     WHERE o.restaurant_id = :restaurantId
+       AND o.status != 'cancelled'
+       AND o.created_at >= :start AND o.created_at <= :end
+       AND (:searchPattern::text IS NULL OR mi.name ILIKE :searchPattern)
+     GROUP BY mi.id, mi.name
+     ORDER BY revenue DESC
+     LIMIT :limit OFFSET :offset`,
+    {
+      replacements: { restaurantId, start: range.startTs, end: range.endTs, searchPattern, limit, offset },
+      type: QueryTypes.SELECT,
+    },
+  );
+
+  return rows.map((r) => ({
+    menuItemId: r.menu_item_id,
+    itemName: r.item_name,
+    quantitySold: Number(r.quantity_sold),
+    orderCount: Number(r.order_count),
+    revenue: round2(Number(r.revenue)),
+  }));
+}
+
+async function countItemWiseSales(restaurantId: string, range: ResolvedRange, search: string | undefined) {
+  const searchPattern = search && search.trim() ? `%${search.trim()}%` : null;
+  const [row] = await sequelize.query<{ total: string }>(
+    `SELECT COUNT(*) AS total FROM (
+       SELECT mi.id
+       FROM order_items oi
+       JOIN orders o ON o.id = oi.order_id
+       JOIN menu_items mi ON mi.id = oi.menu_item_id
+       WHERE o.restaurant_id = :restaurantId
+         AND o.status != 'cancelled'
+         AND o.created_at >= :start AND o.created_at <= :end
+         AND (:searchPattern::text IS NULL OR mi.name ILIKE :searchPattern)
+       GROUP BY mi.id
+     ) sub`,
+    { replacements: { restaurantId, start: range.startTs, end: range.endTs, searchPattern }, type: QueryTypes.SELECT },
+  );
+  return Number(row?.total ?? 0);
+}
+
+export async function getItemWiseSales(restaurantId: string, range: ResolvedRange, query: ItemWiseSalesQuery) {
+  const page = query.page;
+  const pageSize = query.pageSize;
+  const offset = (page - 1) * pageSize;
+
+  const [items, total] = await Promise.all([
+    queryItemWiseSales(restaurantId, range, query.search, pageSize, offset),
+    countItemWiseSales(restaurantId, range, query.search),
+  ]);
+
+  return {
+    range: { startDate: range.startDate, endDate: range.endDate },
+    search: query.search && query.search.trim() ? query.search.trim() : null,
+    pagination: { page, pageSize, total, totalPages: Math.max(1, Math.ceil(total / pageSize)) },
+    items,
+  };
+}
+
+// Export cap (not a UI page size) - a sane ceiling so a restaurant with an
+// enormous menu/range can't turn a CSV/Excel export into an unbounded query;
+// 5000 rows is already far beyond any real restaurant's menu size.
+const ITEM_WISE_SALES_EXPORT_CAP = 5000;
+
+/** Every matching item-wise-sales row for the range/search (ignoring the
+ * on-screen pagination) - used by both export formats below. */
+export async function getItemWiseSalesForExport(restaurantId: string, range: ResolvedRange, search?: string) {
+  return queryItemWiseSales(restaurantId, range, search, ITEM_WISE_SALES_EXPORT_CAP, 0);
+}
+
+// ---------------------------------------------------------------------------
 // CSV export helpers
 // ---------------------------------------------------------------------------
 
@@ -478,5 +707,65 @@ export function salesByCategoryToCsv(report: Awaited<ReturnType<typeof getSalesB
   return toCsv(
     ['Category', 'Quantity Sold', 'Revenue', 'Share %'],
     report.categories.map((c) => [c.categoryName, c.quantity, c.revenue, c.sharePct]),
+  );
+}
+
+export function itemWiseSalesToCsv(items: Awaited<ReturnType<typeof getItemWiseSalesForExport>>): string {
+  return toCsv(
+    ['Item', 'Quantity Sold', 'Order Count', 'Revenue'],
+    items.map((i) => [i.itemName, i.quantitySold, i.orderCount, i.revenue]),
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Excel export helper
+// ---------------------------------------------------------------------------
+
+function excelXmlEscape(value: string): string {
+  return value.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+}
+
+/**
+ * Minimal, dependency-free "Excel" export using the SpreadsheetML 2003 XML
+ * format - NOT a CSV file renamed to .xls. Excel opens this natively via the
+ * `<?mso-application progid="Excel.Sheet"?>` processing instruction, and it
+ * preserves numeric cell typing (so a revenue column sums/sorts correctly as
+ * soon as it's opened), which a plain CSV can't express. No xlsx/exceljs
+ * dependency existed anywhere in this codebase at the time this was written
+ * (checked both package.json files and node_modules), so this was built
+ * fresh rather than bolted onto a library that isn't installed - if another
+ * module adds a real xlsx dependency later, this can be swapped out, but it
+ * isn't worth adding a binary-zip-writing dependency just for this feature.
+ */
+export function toExcelXml(sheetName: string, headers: string[], rows: (string | number)[][]): string {
+  const headerRow = `<Row>${headers
+    .map((h) => `<Cell><Data ss:Type="String">${excelXmlEscape(h)}</Data></Cell>`)
+    .join('')}</Row>`;
+  const bodyRows = rows
+    .map((row) => {
+      const cells = row
+        .map((v) =>
+          typeof v === 'number' && Number.isFinite(v)
+            ? `<Cell><Data ss:Type="Number">${v}</Data></Cell>`
+            : `<Cell><Data ss:Type="String">${excelXmlEscape(String(v ?? ''))}</Data></Cell>`,
+        )
+        .join('');
+      return `<Row>${cells}</Row>`;
+    })
+    .join('');
+  return (
+    `<?xml version="1.0"?>\n` +
+    `<?mso-application progid="Excel.Sheet"?>\n` +
+    `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">` +
+    `<Worksheet ss:Name="${excelXmlEscape(sheetName)}"><Table>${headerRow}${bodyRows}</Table></Worksheet>` +
+    `</Workbook>`
+  );
+}
+
+export function itemWiseSalesToExcelXml(items: Awaited<ReturnType<typeof getItemWiseSalesForExport>>): string {
+  return toExcelXml(
+    'Item-wise sales',
+    ['Item', 'Quantity Sold', 'Order Count', 'Revenue'],
+    items.map((i) => [i.itemName, i.quantitySold, i.orderCount, i.revenue]),
   );
 }

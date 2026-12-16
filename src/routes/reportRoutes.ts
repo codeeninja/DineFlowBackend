@@ -4,7 +4,11 @@ import { authenticate } from '../middleware/authenticate';
 import { loadRestaurantContext } from '../middleware/restaurantContext';
 import { requirePermission } from '../middleware/requirePermission';
 import { validateQuery } from '../middleware/validate';
-import { bestSellersQuerySchema, reportDateRangeQuerySchema } from '../validation/reportSchemas';
+import {
+  bestSellersQuerySchema,
+  itemWiseSalesQuerySchema,
+  reportDateRangeQuerySchema,
+} from '../validation/reportSchemas';
 
 const router = Router();
 
@@ -37,8 +41,26 @@ router.get(
 );
 
 router.get('/:id/reports/payment-method-breakdown', ...dateRangeGuard, reportController.paymentMethodBreakdown);
+router.get('/:id/reports/payment-status-breakdown', ...dateRangeGuard, reportController.paymentStatusBreakdown);
+router.get('/:id/reports/order-channel-breakdown', ...dateRangeGuard, reportController.orderChannelBreakdown);
+router.get('/:id/reports/order-type-split', ...dateRangeGuard, reportController.orderTypeSplit);
 router.get('/:id/reports/table-occupancy', ...dateRangeGuard, reportController.tableOccupancy);
 router.get('/:id/reports/order-cancellation-analysis', ...dateRangeGuard, reportController.orderCancellationAnalysis);
 router.get('/:id/reports/inventory-consumption', ...dateRangeGuard, reportController.inventoryConsumption);
+
+const itemWiseSalesGuard = [
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('reports.view'),
+  validateQuery(itemWiseSalesQuerySchema),
+];
+
+router.get('/:id/reports/item-wise-sales', ...itemWiseSalesGuard, reportController.itemWiseSales);
+router.get('/:id/reports/item-wise-sales/export', ...itemWiseSalesGuard, reportController.itemWiseSalesExport);
+router.get(
+  '/:id/reports/item-wise-sales/export-excel',
+  ...itemWiseSalesGuard,
+  reportController.itemWiseSalesExportExcel,
+);
 
 export default router;
