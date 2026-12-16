@@ -1,5 +1,6 @@
 import { Router } from 'express';
 import * as restaurantController from '../controllers/restaurantController';
+import * as customRoleController from '../controllers/customRoleController';
 import { authenticate } from '../middleware/authenticate';
 import { loadRestaurantContext } from '../middleware/restaurantContext';
 import { requirePermission } from '../middleware/requirePermission';
@@ -10,6 +11,12 @@ import {
   createStaffSchema,
   updateStaffSchema,
 } from '../validation/staffSchemas';
+import {
+  restaurantIdParamSchema as customRoleRestaurantIdParamSchema,
+  customRoleIdParamSchema,
+  createCustomRoleSchema,
+  updateCustomRoleSchema,
+} from '../validation/customRoleSchemas';
 
 const router = Router();
 
@@ -48,6 +55,74 @@ router.patch(
   validateParams(staffUserIdParamSchema),
   validateBody(updateStaffSchema),
   restaurantController.updateStaff,
+);
+
+// Available roles for assigning to a staff member via the routes above:
+// the platform's manageable system roles (owner/customer excluded, same as
+// MANAGEABLE_ROLE_NAMES) plus this restaurant's own custom roles. Gated by
+// `staff.manage` - the add/edit staff UI that consumes this is itself gated
+// the same way.
+router.get(
+  '/:id/assignable-roles',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleRestaurantIdParamSchema),
+  customRoleController.listAssignableRoles,
+);
+
+// Custom Roles: let a restaurant owner compose the platform's existing
+// permission set into their own named roles. Gated by `staff.manage` - the
+// same owner-only permission the rest of this file already uses for
+// anything that changes who-can-do-what in a restaurant (see
+// server/src/services/customRoleService.ts for the business rules: system
+// roles are immutable/undeletable, names can't collide, a role with active
+// staff can't be deleted).
+router.get(
+  '/:id/permissions-catalog',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleRestaurantIdParamSchema),
+  customRoleController.getPermissionsCatalog,
+);
+
+router.get(
+  '/:id/custom-roles',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleRestaurantIdParamSchema),
+  customRoleController.listCustomRoles,
+);
+
+router.post(
+  '/:id/custom-roles',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleRestaurantIdParamSchema),
+  validateBody(createCustomRoleSchema),
+  customRoleController.createCustomRole,
+);
+
+router.patch(
+  '/:id/custom-roles/:roleId',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleIdParamSchema),
+  validateBody(updateCustomRoleSchema),
+  customRoleController.updateCustomRole,
+);
+
+router.delete(
+  '/:id/custom-roles/:roleId',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('staff.manage'),
+  validateParams(customRoleIdParamSchema),
+  customRoleController.deleteCustomRole,
 );
 
 export default router;

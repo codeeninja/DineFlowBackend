@@ -1,9 +1,32 @@
+import { Op } from 'sequelize';
 import { sequelize, RestaurantUser, User, Role, Restaurant } from '../models';
 import { ApiError } from '../utils/ApiError';
 import { hashPassword } from '../utils/password';
 import { createRestaurantAndOwner } from './authService';
 import type { CreateRestaurantInput } from '../validation/platformSchemas';
 import type { CreateStaffInput, UpdateStaffInput } from '../validation/staffSchemas';
+
+/**
+ * Resolves a role name to assign to staff within this restaurant. A name can
+ * refer to either a manageable SYSTEM role (restaurantId: null, shared by
+ * every restaurant - e.g. "waiter") or one of this restaurant's own CUSTOM
+ * roles (restaurantId: this restaurant - see services/customRoleService.ts).
+ * 'owner'/'customer' are already rejected at the schema level
+ * (validation/staffSchemas.ts), so any system-scoped match here is
+ * necessarily one of the 4 manageable ones.
+ */
+async function resolveAssignableRole(restaurantId: string, roleName: string): Promise<Role> {
+  const role = await Role.findOne({
+    where: {
+      name: roleName,
+      [Op.or]: [{ restaurantId: null }, { restaurantId }],
+    },
+  });
+  if (!role) {
+    throw ApiError.badRequest(`Role "${roleName}" does not exist or is not available to this restaurant`);
+  }
+  return role;
+}
 
 function toStaffMemberShape(membership: RestaurantUser, user: User, role: Role) {
   return {
@@ -61,10 +84,7 @@ export async function addStaffMember(restaurantId: string, input: CreateStaffInp
     throw ApiError.conflict('An account with this email already exists');
   }
 
-  const role = await Role.findOne({ where: { name: input.roleName } });
-  if (!role) {
-    throw ApiError.internal(`Role "${input.roleName}" is not seeded. Run the database seeders.`);
-  }
+  const role = await resolveAssignableRole(restaurantId, input.roleName);
 
   const passwordHash = await hashPassword(input.password);
 
@@ -116,10 +136,7 @@ export async function updateStaffMember(restaurantId: string, userId: string, in
 
   let role = currentRole;
   if (input.roleName && input.roleName !== currentRole.name) {
-    const nextRole = await Role.findOne({ where: { name: input.roleName } });
-    if (!nextRole) {
-      throw ApiError.internal(`Role "${input.roleName}" is not seeded. Run the database seeders.`);
-    }
+    const nextRole = await resolveAssignableRole(restaurantId, input.roleName);
     membership.roleId = nextRole.id;
     role = nextRole;
   }

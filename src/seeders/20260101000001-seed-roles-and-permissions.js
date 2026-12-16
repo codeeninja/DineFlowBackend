@@ -58,7 +58,20 @@ module.exports = {
   up: async (queryInterface) => {
     const now = new Date();
 
-    const roleRows = ROLES.map((role) => ({ id: uuidv4(), ...role, created_at: now, updated_at: now }));
+    // is_system_role: true marks these as the platform's shared baseline
+    // roles (restaurant_id stays NULL, its column default) - see
+    // migrations/20261216997001-add-restaurant-scope-to-roles.js and
+    // services/customRoleService.ts. Without this, a fresh
+    // migrate-then-seed run (e.g. the test suite) would leave these 6 rows
+    // with is_system_role defaulting to false, since bulkInsert doesn't know
+    // about columns added by a later migration unless told explicitly.
+    const roleRows = ROLES.map((role) => ({
+      id: uuidv4(),
+      ...role,
+      is_system_role: true,
+      created_at: now,
+      updated_at: now,
+    }));
     const permissionRows = PERMISSIONS.map((perm) => ({ id: uuidv4(), ...perm, created_at: now, updated_at: now }));
 
     await queryInterface.bulkInsert('roles', roleRows);

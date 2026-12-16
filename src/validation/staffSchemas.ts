@@ -11,19 +11,33 @@ export const staffUserIdParamSchema = restaurantIdParamSchema.extend({
   userId: uuidSchema,
 });
 
-// Deliberately excludes 'owner' and 'customer': a restaurant should never be
-// able to mint a second owner (or grant the end-customer role) through this
-// endpoint. The person who registered/was provisioned as owner stays the only
-// owner - ownership transfer is out of scope for this pass. Rejecting at the
-// schema level (rather than special-casing 'owner' in the service) means an
-// invalid roleName is a clean 400 "Validation failed", same as any other bad
-// input, instead of a bespoke error path.
+// The platform's manageable SYSTEM roles - deliberately excludes 'owner' and
+// 'customer': a restaurant should never be able to mint a second owner (or
+// grant the end-customer role) through this endpoint. The person who
+// registered/was provisioned as owner stays the only owner - ownership
+// transfer is out of scope for this pass. Still used by
+// services/customRoleService.ts (listAssignableRoles) to find the system-role
+// half of "what can this restaurant assign".
 export const MANAGEABLE_ROLE_NAMES = ['manager', 'cashier', 'kitchen_staff', 'waiter'] as const;
 export type ManageableRoleName = (typeof MANAGEABLE_ROLE_NAMES)[number];
 
-const roleNameSchema = z.enum(MANAGEABLE_ROLE_NAMES, {
-  errorMap: () => ({ message: `Role must be one of: ${MANAGEABLE_ROLE_NAMES.join(', ')}` }),
-});
+// `roleName` used to be a fixed enum of the 4 manageable system roles above.
+// Now that a restaurant can create its own CUSTOM roles (see
+// services/customRoleService.ts), any non-empty role name is syntactically
+// valid here - 'owner' and 'customer' are still rejected at this schema
+// level (so attempting either is a clean 400 "Validation failed", same as
+// before, rather than a bespoke error path), and the REST of the validation -
+// does this name actually resolve to a role available to this restaurant? -
+// happens in restaurantService.ts, which is the only place that can see the
+// restaurantId needed to check a custom role's scope.
+const roleNameSchema = z
+  .string()
+  .trim()
+  .min(1, 'Role is required')
+  .max(50)
+  .refine((name) => name !== 'owner' && name !== 'customer', {
+    message: "Role must not be 'owner' or 'customer'",
+  });
 
 export const createStaffSchema = z.object({
   name: z.string().trim().min(2, 'Name is required').max(150),
