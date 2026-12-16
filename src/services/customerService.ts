@@ -2,6 +2,7 @@ import { Op, Transaction, WhereOptions } from 'sequelize';
 import { Customer, CustomerFeedback, Order } from '../models';
 import { ApiError } from '../utils/ApiError';
 import { reconcileLoyaltyForCustomer } from './loyaltyService';
+import { toCsv } from './reportService';
 import type {
   CreateCustomerInput,
   CreateFeedbackInput,
@@ -66,6 +67,78 @@ function round2(n: number): number {
   return Math.round((n + Number.EPSILON) * 100) / 100;
 }
 
+// ---------------------------------------------------------------------------
+// Loyalty tier (Guest CRM) - a PURELY COMPUTED value derived from the
+// existing `loyaltyPoints` balance at read time. Deliberately not a stored
+// column / no migration: every tier recomputes correctly the instant
+// loyaltyPoints changes, with nothing to ever fall out of sync.
+// Thresholds: Bronze is the default (0-499 pts), Silver is 500-1999 pts,
+// Gold/VIP is 2000+ pts.
+// ---------------------------------------------------------------------------
+
+export type CustomerTier = 'bronze' | 'silver' | 'gold';
+
+const TIER_THRESHOLDS = {
+  silver: 500,
+  gold: 2000,
+} as const;
+
+export function computeLoyaltyTier(loyaltyPoints: number): CustomerTier {
+  if (loyaltyPoints >= TIER_THRESHOLDS.gold) return 'gold';
+  if (loyaltyPoints >= TIER_THRESHOLDS.silver) return 'silver';
+  return 'bronze';
+}
+
+function tierWhereClause(tier: CustomerTier): WhereOptions {
+  if (tier === 'bronze') return { loyaltyPoints: { [Op.lt]: TIER_THRESHOLDS.silver } };
+  if (tier === 'silver') {
+    return { loyaltyPoints: { [Op.gte]: TIER_THRESHOLDS.silver, [Op.lt]: TIER_THRESHOLDS.gold } };
+  }
+  return { loyaltyPoints: { [Op.gte]: TIER_THRESHOLDS.gold } };
+}
+
+/**
+ * Customer ids (restaurant-scoped) with at least `minVisits` orders -
+ * backs the "Repeat (2+ Visits)" filter. A lightweight grouped COUNT over
+ * `orders`, not a new denormalized counter column, consistent with how
+ * `totalSpend`/`totalOrders` are already live-aggregated in
+ * `getCustomerProfile` below rather than cached on the Customer row.
+ */
+async function customerIdsWithMinVisits(restaurantId: string, minVisits: number): Promise<string[]> {
+  const rows = (await Order.findAll({
+    attributes: ['customerId'],
+    where: { restaurantId, customerId: { [Op.ne]: null } },
+    group: ['customerId'],
+    having: Order.sequelize!.where(Order.sequelize!.fn('COUNT', Order.sequelize!.col('id')), {
+      [Op.gte]: minVisits,
+    }),
+    raw: true,
+  })) as unknown as Array<{ customerId: string }>;
+  return rows.map((r) => r.customerId);
+}
+
+/** Shared restaurant-scoped filter builder for both `searchCustomers` (the
+ * paginated list) and `exportCustomersCsv` (the unpaginated CSV export) -
+ * so the export always respects exactly the same search/tier/minVisits
+ * filters as whatever the staff member currently has applied on screen. */
+async function buildCustomerWhere(restaurantId: string, query: CustomerSearchQuery): Promise<WhereOptions> {
+  const term = query.q?.trim();
+  const conditions: WhereOptions[] = [{ restaurantId }];
+
+  if (term) {
+    conditions.push({ [Op.or]: [{ name: { [Op.iLike]: `%${term}%` } }, { phone: { [Op.iLike]: `%${term}%` } }] });
+  }
+  if (query.tier) {
+    conditions.push(tierWhereClause(query.tier));
+  }
+  if (query.minVisits) {
+    const ids = await customerIdsWithMinVisits(restaurantId, query.minVisits);
+    conditions.push({ id: { [Op.in]: ids } });
+  }
+
+  return { [Op.and]: conditions };
+}
+
 function parsePagination(query: PaginationQuery) {
   const page = Math.max(1, query.page ?? 1);
   const pageSize = Math.min(100, Math.max(1, query.pageSize ?? 20));
@@ -80,6 +153,7 @@ function serializeCustomer(customer: Customer) {
     name: customer.name,
     email: customer.email,
     loyaltyPoints: customer.loyaltyPoints,
+    tier: computeLoyaltyTier(customer.loyaltyPoints),
     preferences: customer.preferences,
     notes: customer.notes,
     createdAt: customer.createdAt,
@@ -108,14 +182,14 @@ async function findOwnedCustomer(restaurantId: string, customerId: string): Prom
   return customer;
 }
 
-/** Partial-match search by name OR phone, restaurant-scoped, paginated. */
+/**
+ * Partial-match search by name OR phone, restaurant-scoped, paginated -
+ * plus the Guest CRM filters: `tier` (bronze/silver/gold, computed from
+ * loyaltyPoints) and `minVisits` (repeat-guest filter, a live order count).
+ */
 export async function searchCustomers(restaurantId: string, query: CustomerSearchQuery) {
   const { page, pageSize, offset, limit } = parsePagination(query);
-
-  const term = query.q?.trim();
-  const where: WhereOptions = term
-    ? { restaurantId, [Op.or]: [{ name: { [Op.iLike]: `%${term}%` } }, { phone: { [Op.iLike]: `%${term}%` } }] }
-    : { restaurantId };
+  const where = await buildCustomerWhere(restaurantId, query);
 
   const { rows, count } = await Customer.findAndCountAll({
     where,
@@ -128,6 +202,31 @@ export async function searchCustomers(restaurantId: string, query: CustomerSearc
     customers: rows.map(serializeCustomer),
     pagination: { page, pageSize, total: count, totalPages: Math.max(1, Math.ceil(count / pageSize)) },
   };
+}
+
+/**
+ * CSV export of the customer directory, respecting the exact same
+ * search/tier/minVisits filters as `searchCustomers` above (unpaginated -
+ * every matching row). Gated by the same `customers.view` permission at the
+ * route layer; reuses `reportService.toCsv` rather than a second CSV
+ * formatter.
+ */
+export async function exportCustomersCsv(restaurantId: string, query: CustomerSearchQuery): Promise<string> {
+  const where = await buildCustomerWhere(restaurantId, query);
+  const rows = await Customer.findAll({ where, order: [['createdAt', 'DESC']] });
+
+  return toCsv(
+    ['Name', 'Phone', 'Email', 'Loyalty Points', 'Tier', 'Notes', 'Created At'],
+    rows.map((c) => [
+      c.name,
+      c.phone,
+      c.email ?? '',
+      c.loyaltyPoints,
+      computeLoyaltyTier(c.loyaltyPoints),
+      c.notes ?? '',
+      c.createdAt ? new Date(c.createdAt).toISOString() : '',
+    ]),
+  );
 }
 
 /**

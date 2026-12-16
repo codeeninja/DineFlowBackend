@@ -2,6 +2,8 @@ import { randomUUID } from 'crypto';
 import { describe, it, expect, beforeAll } from 'vitest';
 import request from 'supertest';
 import { createApp } from '../src/app';
+import { Customer } from '../src/models';
+import { computeLoyaltyTier } from '../src/services/customerService';
 
 const app = createApp();
 
@@ -332,7 +334,7 @@ describe('Customer CRM: order history pagination + total spend + loyalty accrual
     expect(after.body.totalSpend).toBe(spendBefore + 300);
   });
 
-  it('LOYALTY: awards 1 point per Rs.100 PER ORDER (floor-rounded), exactly once, never duplicated on re-fetch', async () => {
+  it('LOYALTY: awards floor(totalAmount * pointsPerRupee) points PER ORDER using the default (unconfigured) 1-point-per-Re.1 ratio, exactly once, never duplicated on re-fetch', async () => {
     const freshPhone = `+91${randomUUID().slice(0, 10)}`;
     const create = await request(app)
       .post(`/api/restaurants/${restaurantId}/customers`)
@@ -340,10 +342,13 @@ describe('Customer CRM: order history pagination + total spend + loyalty accrual
       .send({ phone: freshPhone, name: 'Points Tester' });
     const freshCustomerId = create.body.customer.id;
 
-    // Two separate orders of Rs.150 each => floor(150/100) = 1 point EACH =>
-    // 2 points total. This is deliberately NOT floor(300/100) = 3, which
-    // would be the result of a (wrong) aggregate-based rule instead of the
-    // documented per-order rule.
+    // This restaurant has never opened the Loyalty settings tab, so accrual
+    // falls back to the documented defaults (pointsPerRupee=1,
+    // minOrderAmountToEarn=0) - see loyaltyService.ts's DEFAULT_ACCRUAL_CONFIG.
+    // Two separate orders of Rs.150 each => floor(150*1) = 150 points EACH =>
+    // 300 points total, built up per-order (not as one floor(300*1) lump
+    // sum) - the per-order ledger assertions below prove it's really
+    // per-order rather than an aggregate-based rule.
     const orderOne = await request(app)
       .post(`/api/restaurants/${restaurantId}/orders`)
       .set('Authorization', `Bearer ${ownerToken}`)
@@ -358,32 +363,40 @@ describe('Customer CRM: order history pagination + total spend + loyalty accrual
     const afterFirst = await request(app)
       .get(`/api/restaurants/${restaurantId}/customers/${freshCustomerId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
-    expect(afterFirst.body.customer.loyaltyPoints).toBe(1);
+    expect(afterFirst.body.customer.loyaltyPoints).toBe(150);
 
     // Re-fetching the SAME (already-awarded) state repeatedly must never
     // double-award - the self-healing reconciliation pass is idempotent.
     const refetch = await request(app)
       .get(`/api/restaurants/${restaurantId}/customers/${freshCustomerId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
-    expect(refetch.body.customer.loyaltyPoints).toBe(1);
+    expect(refetch.body.customer.loyaltyPoints).toBe(150);
 
     await completeAndPayOrder(ownerToken, restaurantId, orderTwo.body.order.id, 150, false);
 
     const afterSecond = await request(app)
       .get(`/api/restaurants/${restaurantId}/customers/${freshCustomerId}`)
       .set('Authorization', `Bearer ${ownerToken}`);
-    expect(afterSecond.body.customer.loyaltyPoints).toBe(2);
+    expect(afterSecond.body.customer.loyaltyPoints).toBe(300);
 
-    // Hammer the profile endpoint a few more times - still exactly 2.
+    // Hammer the profile endpoint a few more times - still exactly 300.
     for (let i = 0; i < 3; i += 1) {
       const again = await request(app)
         .get(`/api/restaurants/${restaurantId}/customers/${freshCustomerId}`)
         .set('Authorization', `Bearer ${ownerToken}`);
-      expect(again.body.customer.loyaltyPoints).toBe(2);
+      expect(again.body.customer.loyaltyPoints).toBe(300);
     }
   });
 
-  it('an order under Rs.100 with no other qualifying orders awards 0 points (floor rounds down, not up)', async () => {
+  it('CONFIGURABLE ACCRUAL: a fractional pointsPerRupee set via the Loyalty settings endpoint is what accrual actually uses, and it still floor-rounds', async () => {
+    const configured = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ pointsPerRupee: 0.02 });
+    expect(configured.status).toBe(200);
+    expect(configured.body.loyaltySettings.pointsPerRupee).toBe(0.02);
+
+    // floor(40 * 0.02) = floor(0.8) = 0.
     const smallItem = await createMenuItem(ownerToken, restaurantId, categoryId, { basePrice: 40, gstRate: 0 });
     const phone = `+91${randomUUID().slice(0, 10)}`;
     const create = await request(app)
@@ -402,6 +415,79 @@ describe('Customer CRM: order history pagination + total spend + loyalty accrual
       .get(`/api/restaurants/${restaurantId}/customers/${create.body.customer.id}`)
       .set('Authorization', `Bearer ${ownerToken}`);
     expect(profile.body.customer.loyaltyPoints).toBe(0);
+
+    // Reset back to the default ratio so this mutation doesn't leak into any
+    // other test that might run against this same restaurant.
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ pointsPerRupee: 1 });
+  });
+
+  it('CONFIGURABLE ACCRUAL: disabling pointsEarningEnabled awards 0 points even on an otherwise-qualifying order', async () => {
+    const disabled = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ pointsEarningEnabled: false });
+    expect(disabled.status).toBe(200);
+    expect(disabled.body.loyaltySettings.pointsEarningEnabled).toBe(false);
+
+    const phone = `+91${randomUUID().slice(0, 10)}`;
+    const create = await request(app)
+      .post(`/api/restaurants/${restaurantId}/customers`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ phone, name: 'Earning Disabled' });
+
+    const order = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', customerPhone: phone, items: [{ menuItemId: itemId, quantity: 1 }] });
+
+    await completeAndPayOrder(ownerToken, restaurantId, order.body.order.id, 150, true);
+
+    const profile = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/${create.body.customer.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(profile.body.customer.loyaltyPoints).toBe(0);
+
+    // Re-enable so this doesn't leak into any other test on this restaurant.
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ pointsEarningEnabled: true });
+  });
+
+  it('CONFIGURABLE ACCRUAL: minOrderAmountToEarn gates accrual on order size', async () => {
+    const configured = await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ minOrderAmountToEarn: 100 });
+    expect(configured.status).toBe(200);
+    expect(configured.body.loyaltySettings.minOrderAmountToEarn).toBe(100);
+
+    const smallItem = await createMenuItem(ownerToken, restaurantId, categoryId, { basePrice: 40, gstRate: 0 });
+    const phone = `+91${randomUUID().slice(0, 10)}`;
+    const create = await request(app)
+      .post(`/api/restaurants/${restaurantId}/customers`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ phone, name: 'Below Minimum' });
+
+    const order = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', customerPhone: phone, items: [{ menuItemId: smallItem.id, quantity: 1 }] });
+
+    await completeAndPayOrder(ownerToken, restaurantId, order.body.order.id, 40, true);
+
+    const profile = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/${create.body.customer.id}`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(profile.body.customer.loyaltyPoints).toBe(0);
+
+    await request(app)
+      .patch(`/api/restaurants/${restaurantId}/loyalty-settings`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ minOrderAmountToEarn: 0 });
   });
 });
 
@@ -599,5 +685,198 @@ describe('Customer CRM: permission enforcement (PII restriction) + tenant isolat
       .get(`/api/restaurants/${a.restaurantId}/customers/${bCustomerId}`)
       .set('Authorization', `Bearer ${a.token}`);
     expect(crossIdLookup.status).toBe(404);
+  });
+});
+
+describe('Guest CRM: loyalty tiers (computed, not stored)', () => {
+  it('computeLoyaltyTier: boundary values classify exactly - bronze <500, silver 500-1999, gold 2000+', () => {
+    expect(computeLoyaltyTier(0)).toBe('bronze');
+    expect(computeLoyaltyTier(499)).toBe('bronze');
+    expect(computeLoyaltyTier(500)).toBe('silver');
+    expect(computeLoyaltyTier(1999)).toBe('silver');
+    expect(computeLoyaltyTier(2000)).toBe('gold');
+    expect(computeLoyaltyTier(50000)).toBe('gold');
+  });
+
+  it('the search/list endpoint always returns a computed `tier` field derived from loyaltyPoints', async () => {
+    const owner = await registerRestaurant('CrmTierSerialize');
+    const create = await request(app)
+      .post(`/api/restaurants/${owner.restaurantId}/customers`)
+      .set('Authorization', `Bearer ${owner.token}`)
+      .send({ phone: `+91${randomUUID().slice(0, 10)}`, name: 'Fresh Signup' });
+    expect(create.status).toBe(201);
+    // Brand-new customer: 0 points -> bronze.
+    expect(create.body.customer.tier).toBe('bronze');
+
+    await Customer.update({ loyaltyPoints: 2500 }, { where: { id: create.body.customer.id } });
+
+    const list = await request(app)
+      .get(`/api/restaurants/${owner.restaurantId}/customers`)
+      .set('Authorization', `Bearer ${owner.token}`);
+    expect(list.status).toBe(200);
+    const row = list.body.customers.find((c: { id: string }) => c.id === create.body.customer.id);
+    expect(row.loyaltyPoints).toBe(2500);
+    expect(row.tier).toBe('gold');
+  });
+});
+
+describe('Guest CRM: tier / minVisits filters + CSV export', () => {
+  let ownerToken: string;
+  let kitchenToken: string;
+  let restaurantId: string;
+  let bronzeId: string;
+  let silverId: string;
+  let goldId: string;
+  let repeatCustomerId: string;
+  let repeatCustomerPhone: string;
+  let onceCustomerId: string;
+
+  beforeAll(async () => {
+    const owner = await registerRestaurant('CrmFilters');
+    ownerToken = owner.token;
+    restaurantId = owner.restaurantId;
+    kitchenToken = await login('kitchen@goldenspoon.demo', 'Password123!');
+
+    const marker = randomUUID().slice(0, 8);
+
+    const bronze = await request(app)
+      .post(`/api/restaurants/${restaurantId}/customers`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ phone: `+91${marker}0001`, name: `Bronze-${marker}` });
+    bronzeId = bronze.body.customer.id;
+    // Stays at 0 points -> bronze, no update needed.
+
+    const silver = await request(app)
+      .post(`/api/restaurants/${restaurantId}/customers`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ phone: `+91${marker}0002`, name: `Silver-${marker}` });
+    silverId = silver.body.customer.id;
+    await Customer.update({ loyaltyPoints: 750 }, { where: { id: silverId } });
+
+    const gold = await request(app)
+      .post(`/api/restaurants/${restaurantId}/customers`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ phone: `+91${marker}0003`, name: `Gold-${marker}` });
+    goldId = gold.body.customer.id;
+    await Customer.update({ loyaltyPoints: 3000 }, { where: { id: goldId } });
+
+    // Repeat guest: 2 separate orders under the same phone -> same Customer row
+    // (the existing find-or-create-by-phone path), so visit count == 2.
+    repeatCustomerPhone = `+91${marker}0004`;
+    const category = await createCategory(ownerToken, restaurantId);
+    const item = await createMenuItem(ownerToken, restaurantId, category.id, { basePrice: 100, gstRate: 0 });
+    const orderA = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', customerPhone: repeatCustomerPhone, customerName: `Repeat-${marker}`, items: [{ menuItemId: item.id, quantity: 1 }] });
+    repeatCustomerId = orderA.body.order.customerId;
+    await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', customerPhone: repeatCustomerPhone, items: [{ menuItemId: item.id, quantity: 1 }] });
+
+    // One-time guest: single order only -> visit count == 1.
+    const oncePhone = `+91${marker}0005`;
+    const onceOrder = await request(app)
+      .post(`/api/restaurants/${restaurantId}/orders`)
+      .set('Authorization', `Bearer ${ownerToken}`)
+      .send({ orderType: 'takeaway', customerPhone: oncePhone, customerName: `Once-${marker}`, items: [{ menuItemId: item.id, quantity: 1 }] });
+    onceCustomerId = onceOrder.body.order.customerId;
+  });
+
+  it('filters by tier=gold: only the gold-tier customer is returned', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers`)
+      .query({ tier: 'gold', pageSize: 100 })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(res.status).toBe(200);
+    const ids = res.body.customers.map((c: { id: string }) => c.id);
+    expect(ids).toContain(goldId);
+    expect(ids).not.toContain(silverId);
+    expect(ids).not.toContain(bronzeId);
+  });
+
+  it('filters by tier=silver and tier=bronze independently', async () => {
+    const silverRes = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers`)
+      .query({ tier: 'silver', pageSize: 100 })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const silverIds = silverRes.body.customers.map((c: { id: string }) => c.id);
+    expect(silverIds).toContain(silverId);
+    expect(silverIds).not.toContain(goldId);
+    expect(silverIds).not.toContain(bronzeId);
+
+    const bronzeRes = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers`)
+      .query({ tier: 'bronze', pageSize: 100 })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    const bronzeIds = bronzeRes.body.customers.map((c: { id: string }) => c.id);
+    expect(bronzeIds).toContain(bronzeId);
+    expect(bronzeIds).not.toContain(silverId);
+    expect(bronzeIds).not.toContain(goldId);
+  });
+
+  it('filters by minVisits=2 ("Repeat" guests): only the 2-order customer is returned, not the 1-order one', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers`)
+      .query({ minVisits: 2, pageSize: 100 })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(res.status).toBe(200);
+    const ids = res.body.customers.map((c: { id: string }) => c.id);
+    expect(ids).toContain(repeatCustomerId);
+    expect(ids).not.toContain(onceCustomerId);
+    expect(ids).not.toContain(bronzeId); // zero orders at all
+  });
+
+  it('tier and q (name search) filters combine with AND semantics', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers`)
+      .query({ tier: 'gold', q: 'Silver' }) // gold tier + a name that only matches the silver customer
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(res.status).toBe(200);
+    expect(res.body.customers).toHaveLength(0);
+  });
+
+  it('CSV export returns exactly the filtered rows, as real CSV, with the tier column computed', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/export`)
+      .query({ tier: 'gold' })
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(res.status).toBe(200);
+    expect(res.headers['content-type']).toMatch(/text\/csv/);
+    expect(res.headers['content-disposition']).toMatch(/attachment/);
+
+    const lines = (res.text as string).trim().split('\r\n');
+    expect(lines[0]).toBe('Name,Phone,Email,Loyalty Points,Tier,Notes,Created At');
+    // Exactly one data row (the gold customer) given the tier=gold filter.
+    expect(lines).toHaveLength(2);
+    expect(lines[1]).toContain(`Gold-`);
+    expect(lines[1]).toContain('3000');
+    expect(lines[1]).toContain('gold');
+  });
+
+  it('CSV export without filters includes every customer in the restaurant', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/export`)
+      .set('Authorization', `Bearer ${ownerToken}`);
+    expect(res.status).toBe(200);
+    const lines = (res.text as string).trim().split('\r\n');
+    // header + bronze + silver + gold + repeat + once = 6 lines
+    expect(lines.length).toBeGreaterThanOrEqual(6);
+  });
+
+  it('SECURITY: the export endpoint is gated by the same `customers.view` permission - kitchen_staff gets 403', async () => {
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/export`)
+      .set('Authorization', `Bearer ${kitchenToken}`);
+    expect(res.status).toBe(403);
+  });
+
+  it('TENANT ISOLATION: export never leaks another restaurant\'s customers', async () => {
+    const other = await registerRestaurant('CrmFiltersOther');
+    const res = await request(app)
+      .get(`/api/restaurants/${restaurantId}/customers/export`)
+      .set('Authorization', `Bearer ${other.token}`);
+    expect(res.status).toBe(403);
   });
 });

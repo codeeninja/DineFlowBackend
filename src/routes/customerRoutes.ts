@@ -42,6 +42,18 @@ router.post(
   customerController.create,
 );
 
+// Registered BEFORE the `/:id/customers/:customerId` route below so
+// "export" is never swallowed as a (UUID-validated) :customerId.
+router.get(
+  '/:id/customers/export',
+  authenticate,
+  loadRestaurantContext,
+  requirePermission('customers.view'),
+  validateParams(restaurantIdParamSchema),
+  validateQuery(customerSearchQuerySchema),
+  customerController.exportCsv,
+);
+
 router.get(
   '/:id/customers/:customerId',
   authenticate,

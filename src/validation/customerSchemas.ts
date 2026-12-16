@@ -17,9 +17,14 @@ export const paginationQuerySchema = z.object({
 export type PaginationQuery = z.infer<typeof paginationQuerySchema>;
 
 // Search by phone or name (partial match), restaurant-scoped - see
-// customerService.ts's `searchCustomers`.
+// customerService.ts's `searchCustomers`. `tier` and `minVisits` are extra
+// CRM filters (see customerService.ts's `computeLoyaltyTier` and
+// `customerIdsWithMinVisits`) - both derived at query time from existing
+// data (loyaltyPoints / order count), never stored columns.
 export const customerSearchQuerySchema = paginationQuerySchema.extend({
   q: z.string().trim().max(150).optional(),
+  tier: z.enum(['bronze', 'silver', 'gold']).optional(),
+  minVisits: z.coerce.number().int().min(1).max(100000).optional(),
 });
 export type CustomerSearchQuery = z.infer<typeof customerSearchQuerySchema>;
 

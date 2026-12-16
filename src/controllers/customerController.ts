@@ -8,6 +8,14 @@ export const search = asyncHandler(async (req: Request, res: Response) => {
   res.status(200).json(result);
 });
 
+export const exportCsv = asyncHandler(async (req: Request, res: Response) => {
+  const csv = await customerService.exportCustomersCsv(req.params.id, req.query as unknown as CustomerSearchQuery);
+  res.status(200);
+  res.setHeader('Content-Type', 'text/csv; charset=utf-8');
+  res.setHeader('Content-Disposition', 'attachment; filename="customers.csv"');
+  res.send(csv);
+});
+
 export const getProfile = asyncHandler(async (req: Request, res: Response) => {
   const result = await customerService.getCustomerProfile(req.params.id, req.params.customerId);
   res.status(200).json(result);
