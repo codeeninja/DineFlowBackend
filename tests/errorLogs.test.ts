@@ -238,7 +238,7 @@ describe('System Error Monitor', () => {
     it('filters by date range (from/to)', async () => {
       const res = await request(app)
         .get(`/api/restaurants/${restaurantId}/error-logs`)
-        .query({ from: '2026-05-01', to: '2026-06-01T23:59:59.000Z' })
+        .query({ from: '2026-05-01', to: '2026-06-02T23:59:59.000Z' })
         .set('Authorization', `Bearer ${ownerToken}`);
 
       expect(res.status).toBe(200);
@@ -271,6 +271,10 @@ describe('System Error Monitor', () => {
 
   describe('GET /api/restaurants/:id/error-logs/stats', () => {
     it('computes errorsLast24h, lastErrorAt and mostCommonErrorType', async () => {
+      // The earlier describe block's beforeAll seeded 2 'TypeError' rows
+      // against this same restaurantId - seed 3 'StatsType' rows (not 2) so
+      // this test's expected "most common" type has an unambiguous majority
+      // rather than tying with that pre-existing data.
       const now = new Date();
       await ServerErrorLog.bulkCreate([
         {
@@ -290,6 +294,16 @@ describe('System Error Monitor', () => {
           statusCode: 500,
           errorType: 'StatsType',
           message: 'recent #2',
+          stack: null,
+          createdAt: now,
+        },
+        {
+          restaurantId,
+          method: 'GET',
+          path: '/api/restaurants/x/c',
+          statusCode: 500,
+          errorType: 'StatsType',
+          message: 'recent #3',
           stack: null,
           createdAt: now,
         },
