@@ -19,6 +19,9 @@ import expenseRoutes from './expenseRoutes';
 import customerRoutes from './customerRoutes';
 import reportRoutes from './reportRoutes';
 import settingsRoutes from './settingsRoutes';
+import attendanceRoutes from './attendanceRoutes';
+import errorLogRoutes from './errorLogRoutes';
+import shortLinkRoutes from './shortLinkRoutes';
 
 const router = Router();
 
@@ -57,6 +60,17 @@ router.use('/restaurants', reportRoutes);
 // /:id/settings/payment-methods[/:paymentMethodId], /:id/branches[/:branchId]),
 // no conflict with the other routers mounted at '/restaurants' above.
 router.use('/restaurants', settingsRoutes);
+// Staff Attendance module - own sub-paths (/:id/attendance[/clock-in|clock-out|mark|export]),
+// no conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', attendanceRoutes);
+// System Error Monitor - own sub-paths (/:id/error-logs[/stats]), no conflict
+// with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', errorLogRoutes);
+// Link Manager module - own sub-paths (/:id/links[/stats|/:linkId]), no
+// conflict with the other routers mounted at '/restaurants' above. The
+// public redirect (`GET /l/:slug`) is NOT here - it's mounted directly on
+// the app outside `/api` (see app.ts and publicShortLinkRoutes.ts).
+router.use('/restaurants', shortLinkRoutes);
 router.use('/platform', platformRoutes);
 router.use('/public', publicMenuRoutes);
 // Mounted alongside publicMenuRoutes at the same '/public' prefix - own

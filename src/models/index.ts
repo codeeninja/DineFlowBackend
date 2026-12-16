@@ -6,6 +6,7 @@ import { initUserModel, User } from './User';
 import { initRestaurantModel, Restaurant } from './Restaurant';
 import { initRestaurantBranchModel, RestaurantBranch } from './RestaurantBranch';
 import { initRestaurantPaymentMethodModel, RestaurantPaymentMethod } from './RestaurantPaymentMethod';
+import { initLoyaltySettingsModel, LoyaltySettings } from './LoyaltySettings';
 import { initRestaurantUserModel, RestaurantUser } from './RestaurantUser';
 import { initCategoryModel, Category } from './Category';
 import { initMenuItemModel, MenuItem } from './MenuItem';
@@ -34,6 +35,9 @@ import { initPurchaseOrderItemModel, PurchaseOrderItem } from './PurchaseOrderIt
 import { initExpenseModel, Expense } from './Expense';
 import { initCustomerFeedbackModel, CustomerFeedback } from './CustomerFeedback';
 import { initLoyaltyLedgerModel, LoyaltyLedger } from './LoyaltyLedger';
+import { initAttendanceRecordModel, AttendanceRecord } from './AttendanceRecord';
+import { initShortLinkModel, ShortLink } from './ShortLink';
+import { initServerErrorLogModel, ServerErrorLog } from './ServerErrorLog';
 
 initRoleModel(sequelize);
 initPermissionModel(sequelize);
@@ -42,6 +46,7 @@ initUserModel(sequelize);
 initRestaurantModel(sequelize);
 initRestaurantBranchModel(sequelize);
 initRestaurantPaymentMethodModel(sequelize);
+initLoyaltySettingsModel(sequelize);
 initRestaurantUserModel(sequelize);
 initCategoryModel(sequelize);
 initMenuItemModel(sequelize);
@@ -70,6 +75,9 @@ initPurchaseOrderItemModel(sequelize);
 initExpenseModel(sequelize);
 initCustomerFeedbackModel(sequelize);
 initLoyaltyLedgerModel(sequelize);
+initAttendanceRecordModel(sequelize);
+initShortLinkModel(sequelize);
+initServerErrorLogModel(sequelize);
 
 // Role <-> Permission (many-to-many via RolePermission)
 Role.belongsToMany(Permission, {
@@ -93,6 +101,12 @@ RestaurantBranch.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restau
 // this restaurant accepts; see server/src/services/settingsService.ts).
 Restaurant.hasMany(RestaurantPaymentMethod, { foreignKey: 'restaurantId', as: 'paymentMethods' });
 RestaurantPaymentMethod.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Restaurant -> Loyalty settings (Settings module - configurable loyalty
+// accrual/redemption rules; see server/src/services/{settingsService,
+// loyaltyService}.ts). One row per restaurant, created lazily.
+Restaurant.hasOne(LoyaltySettings, { foreignKey: 'restaurantId', as: 'loyaltySettings' });
+LoyaltySettings.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
 
 // Restaurant <-> User via RestaurantUser
 Restaurant.hasMany(RestaurantUser, { foreignKey: 'restaurantId', as: 'restaurantUsers' });
@@ -294,6 +308,35 @@ Expense.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
 User.hasMany(Expense, { foreignKey: 'addedByUserId', as: 'addedExpenses' });
 Expense.belongsTo(User, { foreignKey: 'addedByUserId', as: 'addedByUser' });
 
+// Staff Attendance: one AttendanceRecord per (restaurant, staff user, day).
+// See server/src/services/attendanceService.ts for the business logic.
+Restaurant.hasMany(AttendanceRecord, { foreignKey: 'restaurantId', as: 'attendanceRecords' });
+AttendanceRecord.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(AttendanceRecord, { foreignKey: 'userId', as: 'attendanceRecords' });
+AttendanceRecord.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
+User.hasMany(AttendanceRecord, { foreignKey: 'markedByUserId', as: 'markedAttendanceRecords' });
+AttendanceRecord.belongsTo(User, { foreignKey: 'markedByUserId', as: 'markedByUser' });
+
+// System Error Monitor: persisted log of server-side errors caught by
+// middleware/errorHandler.ts - see services/errorLogService.ts. `restaurantId`
+// is nullable (many errors happen before a restaurant is resolved, e.g. auth
+// failures) and deliberately has no DB-level FK constraint, so this
+// association is for convenience only - never `include`d.
+Restaurant.hasMany(ServerErrorLog, { foreignKey: 'restaurantId', as: 'errorLogs' });
+ServerErrorLog.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Link Manager: branded short links (/l/:slug) for a restaurant's marketing
+// use - menu/payment/portal/custom destinations, with click tracking. See
+// server/src/services/shortLinkService.ts for the business logic and
+// server/src/routes/publicShortLinkRoutes.ts for the public redirect.
+Restaurant.hasMany(ShortLink, { foreignKey: 'restaurantId', as: 'shortLinks' });
+ShortLink.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(ShortLink, { foreignKey: 'createdByUserId', as: 'createdShortLinks' });
+ShortLink.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
+
 export {
   sequelize,
   Role,
@@ -303,6 +346,7 @@ export {
   Restaurant,
   RestaurantBranch,
   RestaurantPaymentMethod,
+  LoyaltySettings,
   RestaurantUser,
   Category,
   MenuItem,
@@ -331,4 +375,7 @@ export {
   Expense,
   CustomerFeedback,
   LoyaltyLedger,
+  AttendanceRecord,
+  ServerErrorLog,
+  ShortLink,
 };
