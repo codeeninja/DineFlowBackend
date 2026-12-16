@@ -4,6 +4,7 @@ import {
   sequelize,
   User,
   Restaurant,
+  Organization,
   RestaurantBranch,
   RestaurantPaymentMethod,
   RestaurantUser,
@@ -17,6 +18,7 @@ import { signAccessToken } from '../utils/jwt';
 import { generateOpaqueToken, hashOpaqueToken } from '../utils/tokens';
 import { parseDurationMs } from '../utils/duration';
 import { env } from '../config/env';
+import { autoCreateOrganizationForRestaurant } from './organizationService';
 import type { RegisterInput, LoginInput } from '../validation/authSchemas';
 
 function slugify(value: string): string {
@@ -53,6 +55,14 @@ export interface CreateRestaurantAndOwnerInput {
   email: string;
   password: string;
   phone?: string;
+  // Optional: platform-only. When set, attaches the new restaurant to this
+  // EXISTING Organization (one company/brand owning multiple restaurants).
+  // The public self-signup flow (`registerRestaurantAndOwner`) never sets
+  // this - every self-registered restaurant always takes the "omitted"
+  // branch below, same as before Organizations existed. See
+  // restaurantService.provisionRestaurant and
+  // validation/platformSchemas.ts's `createRestaurantSchema`.
+  organizationId?: string;
 }
 
 /**
@@ -65,6 +75,16 @@ export interface CreateRestaurantAndOwnerInput {
  * transaction. Does NOT issue any session tokens - callers decide whether the
  * new owner should be logged in immediately (self-service) or not
  * (super-admin provisioning on someone else's behalf).
+ *
+ * Every restaurant created here always ends up with an `organizationId`: if
+ * the caller passed one, it must already exist (404 otherwise); if not, a
+ * brand-new single-restaurant Organization is auto-created in the same
+ * transaction (see organizationService.autoCreateOrganizationForRestaurant).
+ * This keeps "every restaurant has an organization" true for both creation
+ * paths without changing `POST /api/auth/register`'s own request/response
+ * shape at all - it never has an `organizationId` to pass, so it always takes
+ * the auto-create branch, exactly preserving today's "every new restaurant is
+ * its own thing" behavior.
  */
 export async function createRestaurantAndOwner(
   input: CreateRestaurantAndOwnerInput,
@@ -85,8 +105,19 @@ export async function createRestaurantAndOwner(
   const slug = await generateUniqueSlug(input.restaurantName);
 
   return sequelize.transaction(async (transaction) => {
+    let organizationId = input.organizationId;
+    if (organizationId) {
+      const organization = await Organization.findByPk(organizationId, { transaction });
+      if (!organization) {
+        throw ApiError.notFound('Organization not found');
+      }
+    } else {
+      const organization = await autoCreateOrganizationForRestaurant(input.restaurantName, transaction);
+      organizationId = organization.id;
+    }
+
     const restaurant = await Restaurant.create(
-      { name: input.restaurantName, slug, email, phone: input.phone ?? null },
+      { name: input.restaurantName, slug, email, phone: input.phone ?? null, organizationId },
       { transaction },
     );
 

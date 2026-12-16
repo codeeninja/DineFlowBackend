@@ -7,6 +7,15 @@ export interface RestaurantAttributes {
   email: string | null;
   phone: string | null;
   isActive: boolean;
+  // The company/brand this restaurant belongs to - see models/Organization.ts.
+  // Nullable so pre-existing/legacy rows can never be left in a broken state,
+  // but every restaurant created through authService.createRestaurantAndOwner
+  // (both the public self-signup flow and super-admin provisioning) always
+  // has one set, auto-creating a single-restaurant Organization when none is
+  // explicitly chosen. See
+  // server/src/migrations/20261216160001-create-organizations.js for the
+  // one-time backfill that covers restaurants that predate this column.
+  organizationId: string | null;
   // Settings module fields (restaurant profile) - see
   // server/src/migrations/20261203100001-alter-restaurants-add-settings-fields.js
   // and server/src/services/settingsService.ts. `slug` is deliberately NOT
@@ -22,7 +31,16 @@ export interface RestaurantAttributes {
 
 type RestaurantCreationAttributes = Optional<
   RestaurantAttributes,
-  'id' | 'email' | 'phone' | 'isActive' | 'address' | 'logoUrl' | 'gstin' | 'defaultGstRate' | 'serviceChargePct'
+  | 'id'
+  | 'email'
+  | 'phone'
+  | 'isActive'
+  | 'address'
+  | 'logoUrl'
+  | 'gstin'
+  | 'defaultGstRate'
+  | 'serviceChargePct'
+  | 'organizationId'
 >;
 
 function decimalGetter(field: string) {
@@ -42,6 +60,7 @@ export class Restaurant
   declare email: string | null;
   declare phone: string | null;
   declare isActive: boolean;
+  declare organizationId: string | null;
   declare address: string | null;
   declare logoUrl: string | null;
   declare gstin: string | null;
@@ -81,6 +100,11 @@ export function initRestaurantModel(sequelize: Sequelize): typeof Restaurant {
         allowNull: false,
         defaultValue: true,
         field: 'is_active',
+      },
+      organizationId: {
+        type: DataTypes.UUID,
+        allowNull: true,
+        field: 'organization_id',
       },
       address: {
         type: DataTypes.TEXT,

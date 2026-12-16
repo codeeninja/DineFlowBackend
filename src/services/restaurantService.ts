@@ -1,5 +1,5 @@
 import { Op } from 'sequelize';
-import { sequelize, RestaurantUser, User, Role, Restaurant } from '../models';
+import { sequelize, RestaurantUser, User, Role, Restaurant, Organization } from '../models';
 import { ApiError } from '../utils/ApiError';
 import { hashPassword } from '../utils/password';
 import { createRestaurantAndOwner } from './authService';
@@ -163,6 +163,11 @@ export async function listAllRestaurants() {
           { model: Role, as: 'role' },
         ],
       },
+      // Additive: lets the existing Platform Dashboard show/group by
+      // Organization without any breaking change to this response shape -
+      // see client/src/pages/platform/PlatformDashboard.tsx and
+      // client/src/pages/platform/OrganizationsPage.tsx.
+      { model: Organization, as: 'organization' },
     ],
   });
 
@@ -170,6 +175,7 @@ export async function listAllRestaurants() {
     const memberships = (r.get('restaurantUsers') as RestaurantUser[]) ?? [];
     const ownerMembership = memberships.find((m) => (m.get('role') as Role | undefined)?.name === 'owner');
     const owner = ownerMembership ? (ownerMembership.get('user') as User | undefined) : undefined;
+    const organization = r.get('organization') as Organization | undefined;
 
     return {
       id: r.id,
@@ -181,6 +187,8 @@ export async function listAllRestaurants() {
       createdAt: r.createdAt,
       owner: owner ? { id: owner.id, name: owner.name, email: owner.email } : null,
       staffCount: memberships.length,
+      organizationId: r.organizationId,
+      organization: organization ? { id: organization.id, name: organization.name } : null,
     };
   });
 }
@@ -208,6 +216,7 @@ export async function provisionRestaurant(input: CreateRestaurantInput) {
       createdAt: restaurant.createdAt,
       owner: { id: user.id, name: user.name, email: user.email },
       staffCount: 1,
+      organizationId: restaurant.organizationId,
     },
   };
 }

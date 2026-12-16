@@ -16,6 +16,26 @@ module.exports = {
     const [roles] = await queryInterface.sequelize.query('SELECT id, name FROM roles');
     const roleIdByName = Object.fromEntries(roles.map((r) => [r.name, r.id]));
 
+    // Every restaurant always belongs to an Organization (see
+    // server/src/models/Organization.ts and the backfill in
+    // server/src/migrations/20261216220001-create-organizations.js) - the demo
+    // restaurant gets its own single-restaurant Organization here, same as any
+    // restaurant created through authService.createRestaurantAndOwner would.
+    const organizationId = uuidv4();
+    await queryInterface.bulkInsert('organizations', [
+      {
+        id: organizationId,
+        name: 'The Golden Spoon',
+        code: 'TGS001',
+        contact_email: null,
+        contact_phone: null,
+        country: 'India',
+        is_active: true,
+        created_at: now,
+        updated_at: now,
+      },
+    ]);
+
     const restaurantId = uuidv4();
     await queryInterface.bulkInsert('restaurants', [
       {
@@ -24,6 +44,7 @@ module.exports = {
         slug: 'the-golden-spoon',
         email: 'hello@goldenspoon.demo',
         phone: '+1-555-0100',
+        organization_id: organizationId,
         is_active: true,
         created_at: now,
         updated_at: now,
@@ -94,6 +115,7 @@ module.exports = {
     await queryInterface.bulkDelete('restaurant_users', null, {});
     await queryInterface.bulkDelete('restaurant_branches', null, {});
     await queryInterface.bulkDelete('restaurants', null, {});
+    await queryInterface.bulkDelete('organizations', { code: 'TGS001' }, {});
     await queryInterface.bulkDelete('users', null, {});
   },
 };
