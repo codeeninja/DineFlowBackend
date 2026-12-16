@@ -4,6 +4,7 @@ import { initPermissionModel, Permission } from './Permission';
 import { initRolePermissionModel, RolePermission } from './RolePermission';
 import { initUserModel, User } from './User';
 import { initRestaurantModel, Restaurant } from './Restaurant';
+import { initOrganizationModel, Organization } from './Organization';
 import { initRestaurantBranchModel, RestaurantBranch } from './RestaurantBranch';
 import { initRestaurantPaymentMethodModel, RestaurantPaymentMethod } from './RestaurantPaymentMethod';
 import { initLoyaltySettingsModel, LoyaltySettings } from './LoyaltySettings';
@@ -38,12 +39,16 @@ import { initLoyaltyLedgerModel, LoyaltyLedger } from './LoyaltyLedger';
 import { initAttendanceRecordModel, AttendanceRecord } from './AttendanceRecord';
 import { initShortLinkModel, ShortLink } from './ShortLink';
 import { initServerErrorLogModel, ServerErrorLog } from './ServerErrorLog';
+import { initRestaurantModuleLicenseModel, RestaurantModuleLicense } from './RestaurantModuleLicense';
+import { initRolePageAccessModel, RolePageAccess } from './RolePageAccess';
+import { initUserPageAccessOverrideModel, UserPageAccessOverride } from './UserPageAccessOverride';
 
 initRoleModel(sequelize);
 initPermissionModel(sequelize);
 initRolePermissionModel(sequelize);
 initUserModel(sequelize);
 initRestaurantModel(sequelize);
+initOrganizationModel(sequelize);
 initRestaurantBranchModel(sequelize);
 initRestaurantPaymentMethodModel(sequelize);
 initLoyaltySettingsModel(sequelize);
@@ -78,6 +83,9 @@ initLoyaltyLedgerModel(sequelize);
 initAttendanceRecordModel(sequelize);
 initShortLinkModel(sequelize);
 initServerErrorLogModel(sequelize);
+initRestaurantModuleLicenseModel(sequelize);
+initRolePageAccessModel(sequelize);
+initUserPageAccessOverrideModel(sequelize);
 
 // Role <-> Permission (many-to-many via RolePermission)
 Role.belongsToMany(Permission, {
@@ -92,6 +100,18 @@ Permission.belongsToMany(Role, {
   otherKey: 'roleId',
   as: 'roles',
 });
+
+// Restaurant -> its own custom Roles (system/baseline roles have
+// restaurantId: null and are NOT included here - see models/Role.ts and
+// services/customRoleService.ts).
+Restaurant.hasMany(Role, { foreignKey: 'restaurantId', as: 'customRoles' });
+Role.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Organization -> Restaurants: the company/brand that can own one or more
+// restaurant tenants. See models/Organization.ts and
+// server/src/services/organizationService.ts.
+Organization.hasMany(Restaurant, { foreignKey: 'organizationId', as: 'restaurants' });
+Restaurant.belongsTo(Organization, { foreignKey: 'organizationId', as: 'organization' });
 
 // Restaurant -> Branches
 Restaurant.hasMany(RestaurantBranch, { foreignKey: 'restaurantId', as: 'branches' });
@@ -337,6 +357,30 @@ ShortLink.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' }
 User.hasMany(ShortLink, { foreignKey: 'createdByUserId', as: 'createdShortLinks' });
 ShortLink.belongsTo(User, { foreignKey: 'createdByUserId', as: 'createdByUser' });
 
+// Platform module licensing: per-restaurant feature toggles set by the
+// platform superadmin. See server/src/constants/moduleLicensing.ts and
+// server/src/services/moduleLicensingService.ts. Absence of a row for a given
+// module means "enabled" - this table only ever holds explicit overrides.
+Restaurant.hasMany(RestaurantModuleLicense, { foreignKey: 'restaurantId', as: 'moduleLicenses' });
+RestaurantModuleLicense.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+// Page-level access control (see server/src/constants/pageAccess.ts and
+// server/src/services/pageAccessService.ts): RolePageAccess holds explicit
+// per-(restaurant, role, page) overrides of the static navConfig.ts default;
+// UserPageAccessOverride holds explicit per-(restaurant, user, page)
+// exceptions, checked with the highest priority of the two.
+Restaurant.hasMany(RolePageAccess, { foreignKey: 'restaurantId', as: 'rolePageAccess' });
+RolePageAccess.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+Role.hasMany(RolePageAccess, { foreignKey: 'roleId', as: 'pageAccess' });
+RolePageAccess.belongsTo(Role, { foreignKey: 'roleId', as: 'role' });
+
+Restaurant.hasMany(UserPageAccessOverride, { foreignKey: 'restaurantId', as: 'userPageAccessOverrides' });
+UserPageAccessOverride.belongsTo(Restaurant, { foreignKey: 'restaurantId', as: 'restaurant' });
+
+User.hasMany(UserPageAccessOverride, { foreignKey: 'userId', as: 'pageAccessOverrides' });
+UserPageAccessOverride.belongsTo(User, { foreignKey: 'userId', as: 'user' });
+
 export {
   sequelize,
   Role,
@@ -344,6 +388,7 @@ export {
   RolePermission,
   User,
   Restaurant,
+  Organization,
   RestaurantBranch,
   RestaurantPaymentMethod,
   LoyaltySettings,
@@ -378,4 +423,7 @@ export {
   AttendanceRecord,
   ServerErrorLog,
   ShortLink,
+  RestaurantModuleLicense,
+  RolePageAccess,
+  UserPageAccessOverride,
 };
