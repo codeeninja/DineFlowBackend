@@ -22,6 +22,7 @@ import settingsRoutes from './settingsRoutes';
 import attendanceRoutes from './attendanceRoutes';
 import errorLogRoutes from './errorLogRoutes';
 import shortLinkRoutes from './shortLinkRoutes';
+import pageAccessRoutes from './pageAccessRoutes';
 
 const router = Router();
 
@@ -71,6 +72,10 @@ router.use('/restaurants', errorLogRoutes);
 // public redirect (`GET /l/:slug`) is NOT here - it's mounted directly on
 // the app outside `/api` (see app.ts and publicShortLinkRoutes.ts).
 router.use('/restaurants', shortLinkRoutes);
+// Page-level access control - own sub-paths (/:id/page-access/me,
+// /:id/page-access/roles[/:roleId], /:id/page-access/users/:userId), no
+// conflict with the other routers mounted at '/restaurants' above.
+router.use('/restaurants', pageAccessRoutes);
 router.use('/platform', platformRoutes);
 router.use('/public', publicMenuRoutes);
 // Mounted alongside publicMenuRoutes at the same '/public' prefix - own
