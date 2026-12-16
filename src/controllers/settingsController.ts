@@ -45,3 +45,13 @@ export const deleteBranch = asyncHandler(async (req: Request, res: Response) => 
   await settingsService.deleteBranch(req.params.id, req.params.branchId);
   res.status(204).send();
 });
+
+export const getLoyaltySettings = asyncHandler(async (req: Request, res: Response) => {
+  const loyaltySettings = await settingsService.getLoyaltySettings(req.params.id);
+  res.status(200).json({ loyaltySettings });
+});
+
+export const updateLoyaltySettings = asyncHandler(async (req: Request, res: Response) => {
+  const loyaltySettings = await settingsService.updateLoyaltySettings(req.params.id, req.body);
+  res.status(200).json({ loyaltySettings });
+});

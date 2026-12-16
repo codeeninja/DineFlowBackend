@@ -1,11 +1,21 @@
 import { Transaction, UniqueConstraintError } from 'sequelize';
-import { sequelize, Order, Customer, LoyaltyLedger } from '../models';
+import { sequelize, Order, Customer, LoyaltyLedger, LoyaltySettings } from '../models';
 
 /**
  * Loyalty accrual rule (documented here - the single source of truth):
  *
- *   1 loyalty point per Rs.100 of an order's `totalAmount`, floor-rounded,
- *   awarded the moment an order is BOTH `status = 'completed'` AND
+ *   Configurable per-restaurant via the Settings module's "Loyalty" tab
+ *   (see server/src/services/settingsService.ts's
+ *   getLoyaltySettings/updateLoyaltySettings, backed by the
+ *   `LoyaltySettings` model/`loyalty_settings` table): points earned =
+ *   `floor(order.totalAmount * pointsPerRupee)`, but only when
+ *   `pointsEarningEnabled` is true AND `totalAmount >= minOrderAmountToEarn`.
+ *   A restaurant that has never opened the Loyalty tab (no row yet) falls
+ *   back to `DEFAULT_ACCRUAL_CONFIG` below, which matches the column
+ *   defaults declared on the model - accrual behavior is identical whether
+ *   or not the row has been created yet.
+ *
+ *   Awarded the moment an order is BOTH `status = 'completed'` AND
  *   `paymentStatus = 'paid'`. Which of the two becomes true last doesn't
  *   matter - an order can be marked paid before or after being completed;
  *   whichever write makes both conditions true triggers the award.
@@ -43,10 +53,35 @@ import { sequelize, Order, Customer, LoyaltyLedger } from '../models';
  *      exactly how any other module chooses to write to Order, without this
  *      module needing to know or guess.
  */
-const POINTS_PER_CURRENCY_UNIT = 100; // 1 point per Rs.100 spent
+interface AccrualConfig {
+  pointsEarningEnabled: boolean;
+  pointsPerRupee: number;
+  minOrderAmountToEarn: number;
+}
 
-function computePoints(totalAmount: number): number {
-  return Math.floor(totalAmount / POINTS_PER_CURRENCY_UNIT);
+// Mirrors the column defaults on the `LoyaltySettings` model
+// (server/src/models/LoyaltySettings.ts) exactly - used only as the
+// fallback for a restaurant that has no settings row yet (nothing has ever
+// written to its `loyalty_settings` row via the Settings UI).
+const DEFAULT_ACCRUAL_CONFIG: AccrualConfig = {
+  pointsEarningEnabled: true,
+  pointsPerRupee: 1,
+  minOrderAmountToEarn: 0,
+};
+
+async function getAccrualConfig(restaurantId: string): Promise<AccrualConfig> {
+  const row = await LoyaltySettings.findOne({ where: { restaurantId } });
+  if (!row) return DEFAULT_ACCRUAL_CONFIG;
+  return {
+    pointsEarningEnabled: row.pointsEarningEnabled,
+    pointsPerRupee: row.pointsPerRupee,
+    minOrderAmountToEarn: row.minOrderAmountToEarn,
+  };
+}
+
+function computePoints(totalAmount: number, config: AccrualConfig): number {
+  if (totalAmount < config.minOrderAmountToEarn) return 0;
+  return Math.floor(totalAmount * config.pointsPerRupee);
 }
 
 /**
@@ -68,8 +103,12 @@ async function awardIfEligible(
   orderId: string,
   totalAmount: number,
   existingTransaction?: Transaction,
+  config?: AccrualConfig,
 ): Promise<void> {
-  const points = computePoints(totalAmount);
+  const resolvedConfig = config ?? (await getAccrualConfig(restaurantId));
+  if (!resolvedConfig.pointsEarningEnabled) return;
+
+  const points = computePoints(totalAmount, resolvedConfig);
   if (points <= 0) return;
 
   const run = async (t: Transaction) => {
@@ -114,9 +153,14 @@ export async function reconcileLoyaltyForCustomer(restaurantId: string, customer
     attributes: ['id', 'restaurantId', 'customerId', 'totalAmount'],
   });
 
+  // Fetched once per call (not once per order) - this restaurant's accrual
+  // config can't change mid-loop in a way that matters here, so there's no
+  // reason to re-query it for every order.
+  const config = await getAccrualConfig(restaurantId);
+
   for (const order of eligibleOrders) {
     if (awardedOrderIds.has(order.id)) continue;
-    await awardIfEligible(restaurantId, customerId, order.id, order.totalAmount);
+    await awardIfEligible(restaurantId, customerId, order.id, order.totalAmount, undefined, config);
   }
 }
 

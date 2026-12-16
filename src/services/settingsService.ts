@@ -1,11 +1,12 @@
 import { Transaction } from 'sequelize';
-import { sequelize, Restaurant, RestaurantBranch, RestaurantPaymentMethod } from '../models';
+import { sequelize, Restaurant, RestaurantBranch, RestaurantPaymentMethod, LoyaltySettings } from '../models';
 import { ApiError } from '../utils/ApiError';
 import type {
   UpdateRestaurantProfileInput,
   UpdatePaymentMethodInput,
   CreateBranchInput,
   UpdateBranchInput,
+  UpdateLoyaltySettingsInput,
 } from '../validation/settingsSchemas';
 
 // ---------------------------------------------------------------------------
@@ -37,6 +38,24 @@ function serializePaymentMethod(row: RestaurantPaymentMethod) {
     method: row.method,
     isEnabled: row.isEnabled,
     displayOrder: row.displayOrder,
+  };
+}
+
+function serializeLoyaltySettings(row: LoyaltySettings) {
+  return {
+    id: row.id,
+    restaurantId: row.restaurantId,
+    pointsEarningEnabled: row.pointsEarningEnabled,
+    pointsPerRupee: row.pointsPerRupee,
+    minOrderAmountToEarn: row.minOrderAmountToEarn,
+    pointsRedemptionEnabled: row.pointsRedemptionEnabled,
+    pointValueInRupees: row.pointValueInRupees,
+    minPointsToRedeem: row.minPointsToRedeem,
+    maxRedemptionPercentOfBill: row.maxRedemptionPercentOfBill,
+    pointsExpiryEnabled: row.pointsExpiryEnabled,
+    pointsExpiryDays: row.pointsExpiryDays,
+    createdAt: row.createdAt,
+    updatedAt: row.updatedAt,
   };
 }
 
@@ -224,5 +243,58 @@ export async function deleteBranch(restaurantId: string, branchId: string): Prom
     }
 
     await branch.destroy({ transaction });
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Loyalty settings
+// ---------------------------------------------------------------------------
+
+/**
+ * One row per restaurant, created lazily on first access with the column
+ * defaults declared on the model (see models/LoyaltySettings.ts) - "upsert"
+ * in the sense that GET and PATCH both guarantee a row exists rather than
+ * 404ing a restaurant that's never touched the Loyalty settings tab before.
+ * This is the same row server/src/services/loyaltyService.ts reads from
+ * when computing accrual for an order.
+ */
+async function findOrCreateLoyaltySettings(
+  restaurantId: string,
+  transaction?: Transaction,
+): Promise<LoyaltySettings> {
+  const [row] = await LoyaltySettings.findOrCreate({
+    where: { restaurantId },
+    defaults: { restaurantId },
+    transaction,
+  });
+  return row;
+}
+
+export async function getLoyaltySettings(restaurantId: string) {
+  await findRestaurantOrThrow(restaurantId);
+  const row = await findOrCreateLoyaltySettings(restaurantId);
+  return serializeLoyaltySettings(row);
+}
+
+export async function updateLoyaltySettings(restaurantId: string, input: UpdateLoyaltySettingsInput) {
+  await findRestaurantOrThrow(restaurantId);
+
+  return sequelize.transaction(async (transaction) => {
+    const row = await findOrCreateLoyaltySettings(restaurantId, transaction);
+
+    if (input.pointsEarningEnabled !== undefined) row.pointsEarningEnabled = input.pointsEarningEnabled;
+    if (input.pointsPerRupee !== undefined) row.pointsPerRupee = input.pointsPerRupee;
+    if (input.minOrderAmountToEarn !== undefined) row.minOrderAmountToEarn = input.minOrderAmountToEarn;
+    if (input.pointsRedemptionEnabled !== undefined) row.pointsRedemptionEnabled = input.pointsRedemptionEnabled;
+    if (input.pointValueInRupees !== undefined) row.pointValueInRupees = input.pointValueInRupees;
+    if (input.minPointsToRedeem !== undefined) row.minPointsToRedeem = input.minPointsToRedeem;
+    if (input.maxRedemptionPercentOfBill !== undefined) {
+      row.maxRedemptionPercentOfBill = input.maxRedemptionPercentOfBill;
+    }
+    if (input.pointsExpiryEnabled !== undefined) row.pointsExpiryEnabled = input.pointsExpiryEnabled;
+    if (input.pointsExpiryDays !== undefined) row.pointsExpiryDays = input.pointsExpiryDays;
+
+    await row.save({ transaction });
+    return serializeLoyaltySettings(row);
   });
 }

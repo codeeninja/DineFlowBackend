@@ -82,3 +82,30 @@ export const updateBranchSchema = z.object({
   isMain: z.boolean().optional(),
 });
 export type UpdateBranchInput = z.infer<typeof updateBranchSchema>;
+
+// ---------------------------------------------------------------------------
+// Loyalty settings
+// ---------------------------------------------------------------------------
+
+// All fields optional (PATCH-style, same discipline as
+// updateRestaurantProfileSchema above) - only the fields sent are changed,
+// the rest keep whatever is already on the row. See
+// server/src/services/settingsService.ts's `updateLoyaltySettings` and
+// server/src/services/loyaltyService.ts, which is the actual consumer of
+// `pointsEarningEnabled`/`pointsPerRupee`/`minOrderAmountToEarn` for order
+// accrual. The redemption fields (`pointsRedemptionEnabled`,
+// `pointValueInRupees`, `minPointsToRedeem`, `maxRedemptionPercentOfBill`)
+// are persisted here for the settings UI, but DineFlow has no redemption
+// code path yet - nothing currently reads them back.
+export const updateLoyaltySettingsSchema = z.object({
+  pointsEarningEnabled: z.boolean().optional(),
+  pointsPerRupee: z.coerce.number().min(0, 'Must be 0 or more').max(1000).optional(),
+  minOrderAmountToEarn: z.coerce.number().min(0, 'Must be 0 or more').max(1000000).optional(),
+  pointsRedemptionEnabled: z.boolean().optional(),
+  pointValueInRupees: z.coerce.number().min(0, 'Must be 0 or more').max(1000).optional(),
+  minPointsToRedeem: z.coerce.number().int('Must be a whole number').min(0).max(1000000).optional(),
+  maxRedemptionPercentOfBill: z.coerce.number().min(0).max(100, 'Must be at most 100%').optional(),
+  pointsExpiryEnabled: z.boolean().optional(),
+  pointsExpiryDays: z.coerce.number().int('Must be a whole number').min(1).max(3650).optional(),
+});
+export type UpdateLoyaltySettingsInput = z.infer<typeof updateLoyaltySettingsSchema>;

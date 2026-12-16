@@ -12,6 +12,7 @@ import {
   updatePaymentMethodSchema,
   createBranchSchema,
   updateBranchSchema,
+  updateLoyaltySettingsSchema,
 } from '../validation/settingsSchemas';
 
 const router = Router();
@@ -92,6 +93,30 @@ router.delete(
   requirePermission('restaurant.manage'),
   validateParams(branchIdParamSchema),
   settingsController.deleteBranch,
+);
+
+// Loyalty program rules (point earning/redemption/expiry config) - own
+// top-level sub-path (`/:id/loyalty-settings`, not nested under
+// `/:id/settings/...` like profile/payment-methods) per spec, but the same
+// `restaurant.manage` gate as the rest of this module. GET/PATCH both
+// upsert a default row via settingsService.findOrCreateLoyaltySettings, so
+// a restaurant that's never opened the Loyalty tab still gets a sensible
+// 200 instead of a 404.
+router.get(
+  '/:id/loyalty-settings',
+  ...authed,
+  requirePermission('restaurant.manage'),
+  validateParams(restaurantIdParamSchema),
+  settingsController.getLoyaltySettings,
+);
+
+router.patch(
+  '/:id/loyalty-settings',
+  ...authed,
+  requirePermission('restaurant.manage'),
+  validateParams(restaurantIdParamSchema),
+  validateBody(updateLoyaltySettingsSchema),
+  settingsController.updateLoyaltySettings,
 );
 
 export default router;
